@@ -21,10 +21,11 @@ jobs:
           - os: windows-latest
             artifact: windows
             files: release/*.exe
-          - os: macos-14
+          - os: macos-latest
             artifact: macos
             files: release/*.dmg
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
