@@ -100,7 +100,8 @@ test.describe('card editor text selection', () => {
         const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
         return { inside: button.contains(hit), top: r.top, bottom: r.bottom }
       }))
-      expect(actions.length).toBeGreaterThanOrEqual(5)
+      // 卡片工具条：折叠、发起连接、侧边编辑、更多操作（摘要按钮单独排除）。
+      expect(actions.length).toBeGreaterThanOrEqual(4)
       expect(actions.every(action => action.inside && action.top >= bounds.y && action.bottom < bounds.y + 36)).toBeTruthy()
 
       await more.press('Enter')

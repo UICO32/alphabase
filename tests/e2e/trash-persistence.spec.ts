@@ -24,6 +24,9 @@ test.describe('卡片删除与回收站数据持久化', () => {
     await page.waitForSelector('main', { timeout: 15000 })
     // 等待 React Flow 初始化完成
     await page.waitForTimeout(2000)
+    // 空工作区首次启动会自动打开工作区选择器；这些用例只需要回收站面板，先关掉它。
+    const picker = page.getByRole('dialog', { name: '选择工作区' })
+    if (await picker.isVisible()) await page.getByRole('button', { name: '关闭工作区选择' }).click()
   }
 
   test('softDelete 后 trashStore 包含完整卡片数据', async ({ page }) => {

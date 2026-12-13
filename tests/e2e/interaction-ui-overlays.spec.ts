@@ -91,7 +91,7 @@ test('command bar and card editor remain viewport-safe and dismiss with Escape',
   })
   expect(cardDialogMotion).toEqual({
     contentAnimationName: 'card-edit-dialog-source-morph',
-    contentAnimationDuration: '0.36s',
+    contentAnimationDuration: '0.16s',
     overlayAnimationName: 'card-edit-dialog-backdrop-in',
     overlayAnimationDuration: '0.18s',
     sourceTransform: expect.stringContaining('scale('),

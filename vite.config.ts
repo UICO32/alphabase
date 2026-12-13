@@ -92,7 +92,9 @@ export default defineConfig(({ mode }) => {
               },
               rollupOptions: {
                 external: [
-                  'canvas', 'linkedom', 'sharp',
+                  // linkedom 及其 CJS 依赖链打包进 main.cjs：pnpm 的嵌套 node_modules
+                  // 在 electron-builder 里会漏掉 dom-serializer，导致安装包启动即崩。
+                  'canvas', 'sharp',
                   '@mozilla/readability',
                   'onnxruntime-node',
                 ],

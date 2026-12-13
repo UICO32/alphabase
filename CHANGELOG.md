@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.1] - 2026-12-13
+
+### 修复
+- 安装包启动崩溃：`linkedom` 的 CJS 依赖 `dom-serializer` 未被 electron-builder 打入包内，主进程改为把 `linkedom` 打包进 `main.cjs`
+- Ctrl/Cmd+点击只做多选，不再进入卡片编辑；避免编辑聚焦清掉其他卡片选中，对齐与多选恢复可用
+- 修正随实现变化的 E2E：对齐选中断言、空工作区回收站用例的弹窗遮挡、卡片编辑弹窗动画时长、卡片工具条按钮数
+
 ## [0.3.0] - 2026-12-13
 
 ### 工作区容错与恢复

@@ -219,6 +219,9 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
         }
         return
       }
+      // Ctrl/Cmd+点击是多选手势：交给 React Flow 只做选中，不进入卡片编辑。
+      // 否则编辑态聚焦会清掉其他卡片的选中，多选和后续对齐操作无法进行。
+      if (e.ctrlKey || e.metaKey) return
       if (isCollapsed) return
       if (target.closest('.react-flow__resize-control, button')) return
       // 点击划词工具栏、图片工具栏等编辑器浮层时，不要把光标移到点击坐标——
