@@ -16,6 +16,9 @@ import { dirname as pathDirname } from 'path'
 import { createMenu } from './menu'
 import { registerClipperHandlers } from './clipper/handler'
 import { registerEmbeddingIPC, disposeEmbeddingService } from './embedding'
+import { protectModel } from './embedding/modelFiles'
+import { repairWorkspace } from './workspaceRepair'
+import { inspectWorkspaceSummary } from './workspaceSummary'
 import { registerAISummaryIPC } from './ai'
 import { createTray, setIsQuitting, getIsQuitting, destroyTray } from './tray'
 import { auditWorkspaceEvent } from './workspaceAuditLog'
@@ -265,28 +268,47 @@ function createWindow() {
   })
 
   // On window close: flush pending writes, then allow close
+  const closingWindow = mainWindow
+  let allowClose = false
   let pendingFlush = false
-  mainWindow.on('close', (e) => {
+  let requestId = 0
+  closingWindow.on('close', (e) => {
+    if (allowClose) return
     // 托盘模式：隐藏而非关闭（仅生产构建）
     if (app.isPackaged && !getIsQuitting() && !pendingFlush) {
       e.preventDefault()
       mainWindow?.hide()
       return
     }
-    if (pendingFlush) return
     e.preventDefault()
+    if (pendingFlush) return
     pendingFlush = true
-    // Tell renderer to flush, wait for it to respond, then close
-    mainWindow?.webContents.send('flush-before-close')
-    // Wait for renderer's flush-and-close-ready IPC, with a 1s timeout fallback
-    let closed = false
-    const closeAfterFlush = () => {
-      if (closed) return
-      closed = true
-      mainWindow?.close()
+    const id = ++requestId
+    const finish = async (error?: string) => {
+      clearTimeout(timeout)
+      ipcMain.removeListener('flush-and-close-ready', onReady)
+      if (error) {
+        const choice = dialog.showMessageBoxSync(closingWindow, {
+          type: 'warning', message: '尚未确认所有改动已保存',
+          detail: error, buttons: ['返回应用', '仍然退出，可能丢失改动'], defaultId: 0, cancelId: 0,
+        })
+        if (choice !== 1) {
+          pendingFlush = false
+          setIsQuitting(false)
+          closingWindow.show()
+          return
+        }
+      }
+      await backupQueue
+      allowClose = true
+      if (!closingWindow.isDestroyed()) closingWindow.close()
     }
-    ipcMain.handleOnce('flush-and-close-ready', closeAfterFlush)
-    setTimeout(closeAfterFlush, 1000)
+    const onReady = (event: Electron.IpcMainEvent, responseId: number, error?: string) => {
+      if (event.sender === closingWindow.webContents && responseId === id) void finish(error)
+    }
+    const timeout = setTimeout(() => void finish('保存等待超时，请返回应用检查工作区。'), 15000)
+    ipcMain.on('flush-and-close-ready', onReady)
+    closingWindow.webContents.send('flush-before-close', id)
   })
 
   if (process.env.VITE_DEV_SERVER_URL) {
@@ -348,8 +370,10 @@ app.on('window-all-closed', () => {
   }
 })
 
-app.on('before-quit', async () => {
+app.on('before-quit', () => {
   setIsQuitting(true)
+})
+app.on('will-quit', async () => {
   await disposeEmbeddingService()
   destroyTray()
 })
@@ -452,15 +476,17 @@ ipcMain.handle('fs:readDirFiles', async (event, dirPath: string) => {
   if (!isPathWithinWorkspace(dirPath)) throw new Error(`Path outside workspace: ${dirPath}`)
   try {
     const files = await fsReaddir(dirPath)
+    // 残留临时文件需要逐项检查，不能让批量读取把中断的写入隐藏起来。
+    if (files.some(f => f.endsWith('.json.tmp'))) return null
     const jsonFiles = files.filter(f => f.endsWith('.json'))
     auditFsResult(event, 'fs-readDirFiles', dirPath, true, undefined, { fileCount: files.length, jsonFileCount: jsonFiles.length })
     const results: Record<string, string> = {}
-    await Promise.all(jsonFiles.map(async file => {
-      try {
-        const data = await readFile(join(dirPath, file))
-        results[file] = new TextDecoder().decode(data)
-      } catch { /* skip unreadable files */ }
-    }))
+    // 限制同时打开的文件数。任何读取失败都会触发逐文件回退，不能返回残缺的成功结果。
+    for (let offset = 0; offset < jsonFiles.length; offset += 32) {
+      await Promise.all(jsonFiles.slice(offset, offset + 32).map(async file => {
+        results[file] = await readFile(join(dirPath, file), 'utf8')
+      }))
+    }
     return results
   } catch (err) {
     auditFsResult(event, 'fs-readDirFiles', dirPath, false, err)
@@ -497,8 +523,9 @@ ipcMain.handle('fs:exists', async (event, filePath: string) => {
   try {
     await access(filePath)
     return true
-  } catch {
-    return false
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
   }
 })
 
@@ -589,16 +616,54 @@ ipcMain.handle('backup:selectExternal', async (event) => {
   }
 })
 
+// 备份、轮换、恢复和修复共享目录，不能并发替换或清理对方正在使用的文件。
+let backupQueue = Promise.resolve()
+function withBackupLock<T>(action: () => Promise<T>): Promise<T> {
+  const result = backupQueue.then(action)
+  backupQueue = result.then(() => undefined, () => undefined)
+  return result
+}
+
+ipcMain.handle('backup:repair', async (event, workspacePath: string) => {
+  assertMainWindowSender(event)
+  assertWorkspaceRoot(workspacePath)
+  return withBackupLock(async () => {
+    const model = await protectModel(app.getPath('userData'), workspacePath, true)
+      .catch((error: Error) => ({ restored: 0, missing: 3, error: error.message }))
+    const result = await repairWorkspace(workspacePath)
+    const failed = result.unresolved.length > 0
+    // 只在确有事可说时才报数字，避免“修复 0 项”这类没有信息量的提示。
+    const notes: string[] = []
+    if (result.restored > 0) notes.push(`已补回 ${result.restored} 个文件`)
+    if (result.originals) notes.push(`损坏的原件保留在 ${result.originals}`)
+    if (failed) notes.push(`仍有 ${result.unresolved.length} 项缺少可用副本：${result.unresolved.slice(0, 3).join('、')}`)
+    if (model.restored > 0) notes.push(`补回 ${model.restored} 个模型文件`)
+    if ('error' in model) notes.push(`模型校验失败：${model.error}`)
+    else if (model.missing) notes.push('未找到完整的可信模型副本，请检查向量化设置')
+    const message = failed ? notes.join('。') : (notes.join('。') || '工作区文件完整，无需修复')
+    return { success: !failed, message, error: failed ? message : undefined }
+  })
+})
+
 ipcMain.handle('backup:createAutomatic', async (event, workspacePath: string) => {
   assertMainWindowSender(event)
   assertWorkspaceRoot(workspacePath)
-  return createAutomaticBackup(workspacePath)
+  return withBackupLock(async () => {
+    await protectModel(app.getPath('userData'), workspacePath).catch(error => console.warn('[backup] 模型副本失败', error))
+    return createAutomaticBackup(workspacePath)
+  })
 })
 
 ipcMain.handle('backup:listRecent', async (event, workspacePath: string) => {
   assertMainWindowSender(event)
   assertWorkspaceRoot(workspacePath)
   return listAutomaticBackups(workspacePath)
+})
+
+ipcMain.handle('backup:inspectCurrent', async (event, workspacePath: string) => {
+  assertMainWindowSender(event)
+  assertWorkspaceRoot(workspacePath)
+  return inspectWorkspaceSummary(workspacePath)
 })
 
 ipcMain.handle('backup:inspectResidue', async (event, workspacePath: string) => {
@@ -623,16 +688,26 @@ ipcMain.handle('backup:inspectResidue', async (event, workspacePath: string) => 
   return residues
 })
 
+async function includeModel(result: Awaited<ReturnType<typeof exportCurrentWorkspace>>) {
+  if (!result.success || !result.path) return result
+  try {
+    const { missing } = await protectModel(app.getPath('userData'), result.path, true)
+    return { ...result, message: missing ? '未包含完整模型，请检查向量化设置' : '已包含模型副本' }
+  } catch (error) {
+    return { ...result, message: `模型副本导出失败：${String(error)}` }
+  }
+}
+
 ipcMain.handle('backup:exportCurrent', async (event, workspacePath: string) => {
   assertMainWindowSender(event)
   assertWorkspaceRoot(workspacePath)
-  return exportCurrentWorkspace(workspacePath, app.getPath('downloads'))
+  return withBackupLock(async () => includeModel(await exportCurrentWorkspace(workspacePath, app.getPath('downloads'))))
 })
 
 ipcMain.handle('backup:exportRecent', async (event, workspacePath: string, timestamp: string) => {
   assertMainWindowSender(event)
   assertWorkspaceRoot(workspacePath)
-  return exportExistingBackup(recentBackupPath(workspacePath, timestamp), app.getPath('downloads'))
+  return withBackupLock(async () => includeModel(await exportExistingBackup(recentBackupPath(workspacePath, timestamp), app.getPath('downloads'))))
 })
 
 ipcMain.handle('backup:restoreExternal', async (event, workspacePath: string, sourcePath: string) => {
@@ -645,7 +720,13 @@ ipcMain.handle('backup:restoreExternal', async (event, workspacePath: string, so
     path: sourcePath,
     caller: getIpcCaller(event),
   })
-  const result = await restoreBackup(workspacePath, sourcePath)
+  const result = await withBackupLock(async () => {
+    const restored = await restoreBackup(workspacePath, sourcePath)
+    if (!restored.success) return restored
+    const model = await protectModel(app.getPath('userData'), sourcePath, 'import').catch(() => null)
+    if (!model || model.missing) return { ...restored, message: '工作区已恢复，模型缺失或无法核验，请检查向量化设置' }
+    return restored
+  })
   auditWorkspaceEvent({
     level: result.success ? 'info' : 'error',
     source: 'main',
@@ -671,7 +752,7 @@ ipcMain.handle('backup:restoreRecent', async (event, workspacePath: string, time
     path: sourcePath,
     caller: getIpcCaller(event),
   })
-  const result = await restoreBackup(workspacePath, sourcePath)
+  const result = await withBackupLock(() => restoreBackup(workspacePath, sourcePath))
   auditWorkspaceEvent({
     level: result.success ? 'info' : 'error',
     source: 'main',

@@ -1,5 +1,5 @@
-import { memo, forwardRef } from 'react'
-import { ChevronDown, ArrowUpRight, PanelRight, MoreHorizontal, Globe } from 'lucide-react'
+import { memo, forwardRef, useState } from 'react'
+import { ChevronDown, ArrowUpRight, PanelRight, MoreHorizontal } from 'lucide-react'
 import { useLibraryStore } from '../../../stores/libraryStore'
 import { useViewStore } from '../../../stores/viewStore'
 import { usePanelStore } from '../../../stores/panelStore'
@@ -39,49 +39,37 @@ export const CardActionBar = memo(function CardActionBar({
   onColorChange,
 }: CardActionBarProps) {
   const card = useCard(cardId)
-  const isClipCard = !!(card?.sourceUrl)
+  const sourceUrl = card?.sourceUrl
   const webviewUrl = useLibraryStore(s => s.webviewUrl)
   const setWebviewUrl = useLibraryStore(s => s.setWebviewUrl)
   const updateCard = useCardStore(s => s.updateCard)
 
-  const showIcons = isHovered || selected || isConnecting
+  const toggleWebView = sourceUrl ? () => {
+    if (webviewUrl) {
+      setWebviewUrl(null)
+      updateCard(cardId, { viewMode: 'editor' })
+    } else {
+      setWebviewUrl(sourceUrl, cardId)
+      updateCard(cardId, { viewMode: 'web' })
+    }
+  } : undefined
+
+  const [moreOpen, setMoreOpen] = useState(false)
+  const showIcons = isHovered || selected || isConnecting || moreOpen
   const streamingCardId = useAIStore(s => s.streamingCardId)
   const showSummary = showIcons || streamingCardId === cardId
 
   return (
     <div
-      className="card-drag-handle flex items-center justify-between px-2"
-      style={{ height: 28, cursor: 'grab', userSelect: 'none', position: 'relative' }}
+      className="card-drag-handle relative flex min-h-9 shrink-0 flex-wrap items-center justify-between px-2"
+      style={{ cursor: 'grab', userSelect: 'none' }}
     >
-      {/* AI 按钮：absolute 定位，固定宽度 */}
-      <div
-        onPointerDown={(e) => e.stopPropagation()}
-        style={{
-          position: 'absolute',
-          top: -24,
-          right: -36,
-          width: 42,
-          zIndex: 200,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'flex-start',
-          opacity: showSummary ? 1 : 0,
-          pointerEvents: showSummary ? 'auto' : 'none',
-          transition: 'opacity 0.3s',
-        }}
-      >
-        {showSummary
-          ? <SummaryButton color={color} visible={showIcons} cardId={cardId} />
-          : null}
-      </div>
-
-      <div
-        className="flex min-w-0 flex-1 items-center gap-1"
-        style={{
-          opacity: collapsed ? 1 : (showIcons ? 1 : 0),
-          transition: 'opacity 0.15s',
-        }}
-      >
+      {showSummary && (
+        <div className="canvas-card-summary nodrag" onClick={(event) => event.stopPropagation()}>
+          <SummaryButton color={color} visible={showIcons} cardId={cardId} />
+        </div>
+      )}
+      <div className={collapsed ? 'flex min-w-0 flex-1 items-center' : 'flex shrink-0 items-center'}>
         {collapsed || showIcons
           ? (
               <>
@@ -115,7 +103,7 @@ export const CardActionBar = memo(function CardActionBar({
           : null}
       </div>
 
-      <div className="flex items-center gap-0.5" style={{ opacity: showIcons ? 1 : 0, transition: 'opacity 0.15s', flexShrink: 0 }}>
+      <div className="flex shrink-0 items-center">
         {showIcons
           ? (
               <>
@@ -128,24 +116,6 @@ export const CardActionBar = memo(function CardActionBar({
                   onPointerDown={(e) => e.stopPropagation()}
                   title="发起连接"
                 />
-                {isClipCard
-                  ? (
-                      <ActionBarButton
-                        icon={<Globe size={14} />}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          if (webviewUrl) {
-                            setWebviewUrl(null)
-                            updateCard(cardId, { viewMode: 'editor' })
-                          } else {
-                            setWebviewUrl(card!.sourceUrl!, cardId)
-                            updateCard(cardId, { viewMode: 'web' })
-                          }
-                        }}
-                        title="网页预览"
-                      />
-                    )
-                  : null}
                 <ActionBarButton
                   icon={<PanelRight size={14} />}
                   onClick={(e) => {
@@ -165,6 +135,8 @@ export const CardActionBar = memo(function CardActionBar({
                 <OutcomeMenu cardId={cardId} />
                 <MoreActionsMenu
                   color={color}
+                  onOpenChange={setMoreOpen}
+                  onToggleWebView={toggleWebView}
                   onRemoveFromBoard={onRemoveFromBoard}
                   onMoveToBoard={onMoveToBoard}
                   onColorChange={onColorChange}
@@ -195,7 +167,7 @@ const ActionBarButton = forwardRef<HTMLButtonElement, ActionBarButtonProps & Omi
     return (
       <button
         ref={ref}
-        className={`action-icon-btn ${className || ''}`}
+        className={`action-icon-btn nodrag ${className || ''}`}
         style={{ width: 24, height: 24, cursor: 'pointer', ...style }}
         onClick={onClick}
         onPointerDown={onPointerDown}

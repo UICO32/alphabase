@@ -1,4 +1,4 @@
-import { memo, useMemo, type CSSProperties } from 'react'
+import { memo, useMemo } from 'react'
 import { useCardStore } from '../../../stores/cardStore'
 import { useLibraryStore } from '../../../stores/libraryStore'
 import { extractTitleFromJSON, extractPreviewTextFromHTML } from '../utils/cardPreview'
@@ -27,26 +27,20 @@ const VisibleZoomPreview = memo(function VisibleZoomPreview({
   content,
   previewHTML,
 }: ZoomPreviewProps) {
-  // 已提交的缩放级别（不是每帧 transform）：只在平移/缩放结束时变化。
-  // 预览文字用 --rf-inv-zoom 做逆向缩放，变量写在预览元素自己身上，
-  // 避免写到画布根后每次缩放都让整棵卡片树重算样式。
-  const zoom = useLibraryStore(state => state.zoom)
-  const title = useMemo(() => extractTitleFromJSON(content), [content])
-
-  const preview = useMemo(() => {
+  const { text, isTitle } = useMemo(() => {
+    const title = extractTitleFromJSON(content).trim()
+    if (title) return { text: title, isTitle: true }
     const html = previewHTML || useCardStore.getState().getPreviewHTML(cardId) || ''
-    return extractPreviewTextFromHTML(html)
-  }, [previewHTML, cardId])
+    return { text: html ? extractPreviewTextFromHTML(html) : '', isTitle: false }
+  }, [content, previewHTML, cardId])
 
-  if (!title && !preview) return null
+  if (!text) return null
 
   return (
-    <div
-      aria-hidden="true"
-      className="zoom-preview"
-      style={{ '--rf-inv-zoom': String(1 / zoom) } as CSSProperties}
-      data-title={title}
-      data-preview={preview}
-    />
+    <div aria-hidden="true" className="zoom-preview">
+      <span className="zoom-preview-text" data-title={isTitle}>
+        {text}
+      </span>
+    </div>
   )
 })

@@ -1,4 +1,4 @@
-import { memo, useState, useEffect, useCallback, useContext } from 'react'
+import { memo, useState, useEffect, useCallback, useContext, useRef } from 'react'
 import { NodeResizeControl, useReactFlow, useStore, type NodeProps } from '@xyflow/react'
 import type { Node } from '@xyflow/react'
 import { Copy, Play } from 'lucide-react'
@@ -8,6 +8,7 @@ import { showToast } from '../../utils/toast'
 import type { MediaNodeData } from '../../types/card'
 import { selectMediaVariant } from '../../media/selectMediaVariant'
 import { useMediaPlaybackStore } from '../../stores/mediaPlaybackStore'
+import { useDecodedImageUrl } from '../../hooks/useDecodedImageUrl'
 
 type MediaNodeType = Node<MediaNodeData, 'media'>
 
@@ -48,13 +49,21 @@ export const MediaNode = memo(({ id, data, selected, width: nodeWidth }: NodePro
   const multiSelected = useContext(MultiSelectContext)
   // 多选时隐藏图片自身的选中态（整体缩放框已代表选中范围）
   const showSelected = selected && !multiSelected
-  const displayUrl = useStore(useCallback((state) => {
+  // 记录当前实际显示的变体，作为换档滞回的基准
+  const shownUrlRef = useRef<string | null>(null)
+  const desiredUrl = useStore(useCallback((state) => {
     if (data.type !== 'image') return data.url
     const zoom = state.transform[2]
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
     const targetWidth = (nodeWidth ?? data.width ?? MAX_WIDTH) * zoom * dpr
-    return selectMediaVariant(data.url, data.variants, targetWidth)
+    return selectMediaVariant(data.url, data.variants, targetWidth, shownUrlRef.current ?? undefined)
   }, [data.height, data.type, data.url, data.variants, data.width, nodeWidth]))
+  // 视频没有变体，不进入解码预载
+  const displayUrl = useDecodedImageUrl(data.type === 'image' ? desiredUrl : null) ?? data.url
+
+  useEffect(() => {
+    shownUrlRef.current = displayUrl
+  }, [displayUrl])
 
   useEffect(() => {
     if (!data.url || data.type !== 'image' || (data.width && data.height)) return

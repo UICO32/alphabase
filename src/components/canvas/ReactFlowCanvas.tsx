@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
+import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import DOMPurify from 'dompurify'
 import {
@@ -7,6 +7,7 @@ import {
   SelectionMode,
   useNodesState,
   useEdgesState,
+  MiniMap,
   type Node,
   type Edge,
   type Connection,
@@ -56,13 +57,8 @@ import { useFrameInteraction, exitLassoMode, setLassoRect, setLassoSelectedCardI
 import { CardNodeData, DEFAULT_CARD_WIDTH, DEFAULT_CARD_HEIGHT, DEFAULT_ANNOTATION_WIDTH, DEFAULT_ANNOTATION_HEIGHT, DEFAULT_ANNOTATION_CONTENT } from '../../types/card'
 import { createCanvasSpatialIndex, isBoundsCenterInsideRect, type CanvasSpatialIndex } from './utils/canvasSpatialIndex'
 import { getVisibleCanvasEdges } from './utils/visibleCanvasEdges'
-import { getDensityOverviewProgress, OVERVIEW_INTERACTION_PROGRESS } from './densityOverview/densityOverviewModel'
 import { MultiSelectionScaler, MultiSelectWatcher } from './MultiSelectionScaler'
 import type { BoardViewport } from '../../utils/workspace/types'
-
-const DensityOverviewLayer = lazy(() => import('./densityOverview/DensityOverviewLayer').then(module => ({
-  default: module.DensityOverviewLayer,
-})))
 
 const nodeTypes = {
   card: CardNode,
@@ -81,6 +77,9 @@ const edgeTypes = {
  * 以前把 --rf-inv-zoom 写在画布根节点上：自定义属性会继承，缩放提交时浏览器
  * 要把根节点下上万个卡片文本节点全部重算样式（120 张长文本卡实测约 94ms）。
  * 现在只写 Frame 节点：它用该变量做标签/边框的逆向缩放。
+ *
+ * 卡片描边用独立的 --card-inv-zoom（CSS 中已注册为非继承属性），由
+ * applyCardInverseZoom 在缩放过程中按比例写回卡片元素，屏幕上的描边恒为 1px。
  */
 function applyInverseZoom(canvas: HTMLElement, zoom: number) {
   const value = String(1 / zoom)
@@ -89,27 +88,10 @@ function applyInverseZoom(canvas: HTMLElement, zoom: number) {
   }
 }
 
-/**
- * 密度总览的淡出直接给三个容器写 opacity。
- *
- * 不再通过继承的 --density-overview-progress 控制每个节点：那会触发全量样式重算，
- * 而 opacity 只影响绘制/合成，不进入布局与子节点样式计算。
- */
-function applyOverviewFade(canvas: HTMLElement, progress: number) {
-  const opacity = String(1 - progress)
-  for (const element of canvas.querySelectorAll<HTMLElement>(
-    '.react-flow__nodes, .react-flow__edges, .react-flow__background',
-  )) {
-    element.style.opacity = opacity
-  }
-}
-
 export function ReactFlowCanvas() {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selectionForAlignment, setSelectionForAlignment] = useState<{ nodes: Node[]; edges: Edge[] }>({ nodes: [], edges: [] })
-  const [densityOverviewProgress, setDensityOverviewProgress] = useState(0)
-  const [densityOverviewLayerMounted, setDensityOverviewLayerMounted] = useState(false)
   const [floatingCardId, setFloatingCardId] = useState<string | null>(null)
   const [hoveredCardId, setHoveredCardId] = useState<string | null>(null)
   const editingNodeIdRef = useRef<string | null>(null)
@@ -123,7 +105,6 @@ export function ReactFlowCanvas() {
   const closeKanbanEditDialog = useViewStore((s) => s.closeKanbanEditDialog)
   const gridPattern = useThemeStore((s) => s.gridPattern)
   const previewZoomThreshold = useLibraryStore(s => s.previewZoomThreshold)
-  const densityOverviewZoomThreshold = useLibraryStore(s => s.densityOverviewZoomThreshold)
   const boards = useBoardStore((s) => s.boards)
   const activeBoardId = useBoardStore((s) => s.activeBoardId)
   // 多选状态（>1 个选中节点）：由 ReactFlow 内部的 MultiSelectWatcher 计算
@@ -170,8 +151,10 @@ export function ReactFlowCanvas() {
 
   const { record, undo, redo, clear } = useHistory({ maxHistory: 20 })
 
-  useEffect(() => { nodesRef.current = nodes }, [nodes])
-  useEffect(() => { edgesRef.current = edges }, [edges])
+  useLayoutEffect(() => {
+    nodesRef.current = nodes
+    edgesRef.current = edges
+  }, [nodes, edges])
   useEffect(() => {
     if (isDraggingNode) return
     spatialIndexRef.current = createCanvasSpatialIndex(nodes)
@@ -204,6 +187,13 @@ export function ReactFlowCanvas() {
     useCanvasPresenceStore.getState().clearCanvasPresence()
   }, [])
 
+  useLayoutEffect(() => () => {
+    // 切板或离开画布时取消旧会话，避免同一张卡在新画板上自动获得焦点。
+    const view = useViewStore.getState()
+    if (view.canvasEditingCardId) view.closeCardEditor()
+    if (view.autoEditCardId) view.setAutoEditCardId(null)
+  }, [activeBoardId])
+
   useWorkspaceLifecycle({
     setNodes,
     setEdges,
@@ -217,63 +207,78 @@ export function ReactFlowCanvas() {
   useCanvasPaste({ reactFlowInstance, setNodes, lastMousePosRef })
 
   const canvasRef = useRef<HTMLDivElement>(null)
-  const densityOverviewProgressRef = useRef(0)
-  const densityOverviewViewportRef = useRef<BoardViewport | null>(null)
-  const densityOverviewFrameSchedulerRef = useRef<(() => void) | null>(null)
+  const visualViewportRef = useRef<BoardViewport | null>(null)
+  const cardZoomRef = useRef(1)
+  // 滚轮手势期间视口走合成层位图，逐帧改描边会强制整层重栅格；停手后统一补一次。
+  const wheelZoomRef = useRef(false)
+  const handleZoomGestureStart = useCallback(() => {
+    wheelZoomRef.current = true
+  }, [])
+  const handleZoomGestureEnd = useCallback(() => {
+    wheelZoomRef.current = false
+  }, [])
+
+  // 卡片描边保持屏幕 1px：缩放时按比例反算宽度。只在缩放比例变化 15% 时更新，
+  // 避免每帧给上百张卡片写样式；配合 box-shadow 的过渡，视觉上仍然连续。
+  const applyCardInverseZoom = useCallback((zoom: number, force = false) => {
+    if (!force && Math.abs(zoom / cardZoomRef.current - 1) < 0.15) return
+    cardZoomRef.current = zoom
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const value = String(1 / zoom)
+    for (const element of canvas.querySelectorAll<HTMLElement>(".card-node-default")) {
+      element.style.setProperty('--card-inv-zoom', value)
+    }
+  }, [])
+  // 新挂载的卡片默认描边是 1px（未乘逆缩放），挂载后按当前缩放补一次。
+  useEffect(() => {
+    applyCardInverseZoom(useLibraryStore.getState().zoom, true)
+  }, [applyCardInverseZoom, nodes.length])
+
   const backgroundFrameSchedulerRef = useRef<(() => void) | null>(null)
-  const nodeZoomVariablesRef = useRef(false)
-  const updateVisualViewport = useCallback((viewport: BoardViewport) => {
-    densityOverviewViewportRef.current = viewport
-    const overviewProgress = getDensityOverviewProgress(viewport.zoom, densityOverviewZoomThreshold)
-    const previewVisible = viewport.zoom <= previewZoomThreshold && overviewProgress < 1
-    densityOverviewProgressRef.current = overviewProgress
-
-    const canvas = canvasRef.current
-    if (canvas) {
-      canvas.dataset.densityOverviewProgress = overviewProgress.toFixed(3)
-      const previewVisibility = String(previewVisible)
-      if (canvas.dataset.zoomPreviewVisible !== previewVisibility) {
-        canvas.dataset.zoomPreviewVisible = previewVisibility
-      }
-      // 逆缩放变量只在每次视口提交时写一次（不是每帧）：写到消费它的 Frame 节点上，
-      // 避免改画布根上的自定义属性导致整棵卡片树重算样式。
-      if (!nodeZoomVariablesRef.current) {
-        nodeZoomVariablesRef.current = true
-        applyInverseZoom(canvas, viewport.zoom)
-      }
-    }
-    backgroundFrameSchedulerRef.current?.()
-    densityOverviewFrameSchedulerRef.current?.()
-
+  const syncPreviewVisibility = useCallback((zoom: number, settled: boolean) => {
     const library = useLibraryStore.getState()
-    if (library.isZoomPreviewVisible !== previewVisible) {
-      library.setZoomPreviewVisible(previewVisible)
+    // 滚轮在阈值附近来回移动时避免反复装卸正文。停下后严格遵循设置。
+    const margin = settled ? 0 : (library.isZoomPreviewVisible ? 0.015 : -0.015)
+    const visible = zoom <= previewZoomThreshold + margin
+    const canvas = canvasRef.current
+    if (canvas && canvas.dataset.zoomPreviewVisible !== String(visible)) {
+      canvas.dataset.zoomPreviewVisible = String(visible)
     }
+    if (library.isZoomPreviewVisible !== visible) library.setZoomPreviewVisible(visible)
+  }, [previewZoomThreshold])
 
-  }, [densityOverviewZoomThreshold, previewZoomThreshold])
+  const updateVisualViewport = useCallback((viewport: BoardViewport, settled = false) => {
+    const previous = visualViewportRef.current
+    visualViewportRef.current = viewport
+
+    if (settled || previous?.zoom !== viewport.zoom) syncPreviewVisibility(viewport.zoom, settled)
+    if (previous?.zoom !== viewport.zoom && !wheelZoomRef.current) applyCardInverseZoom(viewport.zoom)
+    if (previous?.x !== viewport.x || previous.y !== viewport.y || previous.zoom !== viewport.zoom) {
+      backgroundFrameSchedulerRef.current?.()
+    }
+  }, [applyCardInverseZoom, syncPreviewVisibility])
+
   const settleVisualViewport = useCallback((viewport: BoardViewport) => {
-    nodeZoomVariablesRef.current = false
-    updateVisualViewport(viewport)
-    setSettledViewport({ x: viewport.x, y: viewport.y, zoom: viewport.zoom })
-    const progress = getDensityOverviewProgress(viewport.zoom, densityOverviewZoomThreshold)
-    densityOverviewProgressRef.current = progress
-    const canvas = canvasRef.current
-    if (canvas) {
-      canvas.dataset.densityOverviewProgress = progress.toFixed(3)
-      applyOverviewFade(canvas, progress)
-    }
-    nodeZoomVariablesRef.current = true
-    setDensityOverviewProgress(progress)
-    useLibraryStore.setState({ transform: [viewport.x, viewport.y, viewport.zoom] })
+    updateVisualViewport(viewport, true)
+    const { x, y, zoom } = viewport
+    setSettledViewport(previous => previous?.x === x && previous.y === y && previous.zoom === zoom ? previous : viewport)
     const library = useLibraryStore.getState()
-    if (library.zoom !== viewport.zoom) library.setZoom(viewport.zoom)
+    if (library.zoom !== zoom && canvasRef.current) applyInverseZoom(canvasRef.current, zoom)
+    applyCardInverseZoom(zoom, true)
+    const [tx, ty, scale] = library.transform
+    if (tx !== x || ty !== y || scale !== zoom || library.zoom !== zoom) {
+      useLibraryStore.setState({ transform: [x, y, zoom], zoom })
+    }
     saveViewport(viewport)
-  }, [densityOverviewZoomThreshold, saveViewport, updateVisualViewport])
+  }, [applyCardInverseZoom, saveViewport, updateVisualViewport])
   useCanvasZoom({
     canvasRef,
     reactFlowInstance,
     onViewportChange: updateVisualViewport,
     onViewportSettled: settleVisualViewport,
+    onGestureStart: handleZoomGestureStart,
+    onGestureEnd: handleZoomGestureEnd,
   })
 
   useEvent('focus-card', (detail) => {
@@ -296,41 +301,13 @@ export function ReactFlowCanvas() {
     setEdges,
     setNodes,
   })
-  useCanvasKeyboard({ undo, redo, setNodes, setEdges, clear, getNodes: () => nodesRef.current })
-
-  const recordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  const recordCurrentState = useCallback((deletedCardsContent?: Record<string, GlobalCard>) => {
-    if (recordTimerRef.current) {
-      clearTimeout(recordTimerRef.current)
-    }
-    recordTimerRef.current = setTimeout(() => {
-      const nodes = nodesRef.current.map(n => ({ ...n }))
-      const edges = edgesRef.current.map(e => ({ ...e }))
-      record({
-        nodes,
-        edges,
-        deletedCardsContent,
-        _size: nodes.length * 500 + edges.length * 100,
-      })
-    }, 500)
-  }, [record])
-
-  // 操作前立即记录当前状态（无 debounce），确保 undo 能回到操作前
-  const snapshotNow = useCallback((deletedCardsContent?: Record<string, GlobalCard>) => {
-    if (recordTimerRef.current) {
-      clearTimeout(recordTimerRef.current)
-      recordTimerRef.current = null
-    }
-    const nodes = nodesRef.current.map(n => ({ ...n }))
-    const edges = edgesRef.current.map(e => ({ ...e }))
-    record({
-      nodes,
-      edges,
-      deletedCardsContent,
-      _size: nodes.length * 500 + edges.length * 100,
-    })
-  }, [record])
+  const capture = useCallback(() => ({
+    nodes: nodesRef.current.map(node => ({ ...node })),
+    edges: edgesRef.current.map(edge => ({ ...edge })),
+  }), [])
+  const snapshotNow = useCallback(() => record(capture()), [record, capture])
+  useLayoutEffect(() => clear(), [activeBoardId, clear])
+  useCanvasKeyboard({ undo, redo, setNodes, setEdges, clear, capture, snapshotNow, getNodes: () => nodesRef.current })
 
   // Bug1: 拖拽 Frame 时禁用 backdrop-filter 避免遮盖卡片
   // 拖拽开始前立即记录当前状态（无 debounce），确保 undo 能回到拖拽前位置
@@ -350,10 +327,9 @@ export function ReactFlowCanvas() {
     document.querySelectorAll('.frame-dragging').forEach((el) => el.classList.remove('frame-dragging'))
 
     originalOnNodeDragStop(_event, _node)
-    recordCurrentState()
-  }, [originalOnNodeDragStop, recordCurrentState])
+  }, [originalOnNodeDragStop])
 
-  const { handleDoubleClick, handleMouseDown: handleDoubleClickMouseDown } = useCanvasDoubleClick({ nodes, setNodes, reactFlowInstance, recordCurrentState, snapshotNow })
+  const { handleDoubleClick, handleMouseDown: handleDoubleClickMouseDown } = useCanvasDoubleClick({ setNodes, reactFlowInstance, snapshotNow })
 
   // 隐藏 ReactFlow 默认框选矩形（使用自定义框选 UI）
   useEffect(() => {
@@ -386,10 +362,7 @@ export function ReactFlowCanvas() {
         zIndex: 10,
       },
     ])
-    setTimeout(() => {
-      recordCurrentState()
-    }, 0)
-  }, [setNodes, recordCurrentState, snapshotNow])
+  }, [setNodes, snapshotNow])
 
   // 框选模式：鼠标拖拽创建 Frame
   const lassoStartRef = useRef<{ x: number; y: number } | null>(null)
@@ -502,7 +475,6 @@ export function ReactFlowCanvas() {
       })
 
       exitLassoMode()
-      setTimeout(() => recordCurrentState(), 0)
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -519,12 +491,16 @@ export function ReactFlowCanvas() {
       window.removeEventListener('mouseup', handleMouseUp)
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [isLassoMode, setNodes, snapshotNow, recordCurrentState])
+  }, [isLassoMode, setNodes, snapshotNow])
 
-  // 删除卡片时立即记录操作前状态（含墓碑），然后 debounced 记录操作后状态
-  useEvent('remove-card-from-board', (detail) => {
-    const { cardId, cardContent } = detail
-    snapshotNow({ [cardId]: cardContent as Record<string, GlobalCard>[string] })
+  useEvent('remove-card-from-board', () => {
+    snapshotNow()
+    const view = useViewStore.getState()
+    if (view.canvasEditingCardId) view.closeCardEditor()
+  }, [snapshotNow])
+  const onBeforeDelete = useCallback(async () => {
+    snapshotNow()
+    return true
   }, [snapshotNow])
 
   const applyBoardViewport = useCallback(() => {
@@ -566,31 +542,12 @@ export function ReactFlowCanvas() {
     reactFlowInstance.current = instance
     const viewport = instance.getViewport()
     updateVisualViewport(viewport)
-    const progress = getDensityOverviewProgress(viewport.zoom, densityOverviewZoomThreshold)
-    densityOverviewProgressRef.current = progress
-    const canvas = canvasRef.current
-    if (canvas) applyOverviewFade(canvas, progress)
-    setDensityOverviewProgress(progress)
     applyBoardViewport()
-  }, [applyBoardViewport, densityOverviewZoomThreshold, updateVisualViewport])
+  }, [applyBoardViewport, updateVisualViewport])
 
   useEffect(() => {
-    const el = canvasRef.current
-    if (!el) return
-    el.style.setProperty('--zoom-preview-threshold', String(previewZoomThreshold))
-    const zoom = useLibraryStore.getState().zoom
-    const overviewProgress = getDensityOverviewProgress(zoom, densityOverviewZoomThreshold)
-    const previewVisible = zoom <= previewZoomThreshold && overviewProgress < 1
-    el.dataset.zoomPreviewVisible = String(previewVisible)
-    useLibraryStore.getState().setZoomPreviewVisible(previewVisible)
-  }, [densityOverviewZoomThreshold, previewZoomThreshold])
-
-  useEffect(() => {
-    const viewport = densityOverviewViewportRef.current
-      ?? reactFlowInstance.current?.getViewport()
-      ?? { x: 0, y: 0, zoom: useLibraryStore.getState().zoom }
-    updateVisualViewport(viewport)
-  }, [densityOverviewZoomThreshold, updateVisualViewport])
+    syncPreviewVisibility(visualViewportRef.current?.zoom ?? useLibraryStore.getState().zoom, true)
+  }, [syncPreviewVisibility])
 
   // Restore a saved board viewport, or fit new content once when no viewport exists.
   useEffect(() => {
@@ -602,8 +559,7 @@ export function ReactFlowCanvas() {
       let lastTransformCall = 0
       return (_event: MouseEvent | TouchEvent | null, viewport: { x: number; y: number; zoom: number }) => {
         saveViewport(viewport)
-        // CSS 变量：zoom 变化时即时更新，无节流
-        // ZoomPreview、缩放反比元素依赖此变量渲染，延迟会产生视觉跳变
+        // 背景和预览跟随视觉视口，持久化状态单独节流。
         updateVisualViewport(viewport)
         // transform 三元组驱动较重的订阅（library、panels），100ms 节流
         const now = performance.now()
@@ -632,7 +588,6 @@ export function ReactFlowCanvas() {
 
     const cardData = useCardStore.getState().cards[cardId]
     if (cardData) {
-      emit('remove-card-from-board', { cardId, cardContent: cardData })
       useCardStore.getState().deleteCard(cardId)
     }
     setNodes(nds => nds.filter(node => node.id !== cardId))
@@ -658,7 +613,6 @@ export function ReactFlowCanvas() {
 
   const onPaneClick = useCallback((event: React.MouseEvent) => {
     if (event.button !== 0) return
-    if (densityOverviewProgress >= OVERVIEW_INTERACTION_PROGRESS) return
 
     // 文本注释工具：点击空白处放置一个文本注释节点并自动进入编辑
     if (isTextToolMode) {
@@ -672,6 +626,8 @@ export function ReactFlowCanvas() {
         {
           id: annoId,
           type: 'text',
+          width: DEFAULT_ANNOTATION_WIDTH,
+          initialHeight: DEFAULT_ANNOTATION_HEIGHT,
           position,
           data: {
             content: DEFAULT_ANNOTATION_CONTENT,
@@ -681,16 +637,11 @@ export function ReactFlowCanvas() {
             width: DEFAULT_ANNOTATION_WIDTH,
             height: DEFAULT_ANNOTATION_HEIGHT,
           },
-          style: {
-            width: DEFAULT_ANNOTATION_WIDTH,
-            minWidth: DEFAULT_ANNOTATION_WIDTH,
-          },
           zIndex: 10,
         },
       ])
       exitTextToolMode()
       setAutoEditAnnoId(annoId)
-      setTimeout(() => recordCurrentState(), 0)
       return
     }
 
@@ -698,7 +649,9 @@ export function ReactFlowCanvas() {
     kanbanDragPreview.clear()
     setSelectionForAlignment({ nodes: [], edges: [] })
 
-    setNodes((nds) => nds.map((n) => ({ ...n, selected: false })))
+    setNodes(nds => nds.some(n => n.selected)
+      ? nds.map(n => n.selected ? { ...n, selected: false } : n)
+      : nds)
 
     editingNodeIdRef.current = null
     useViewStore.getState().setEditingCardId(null)
@@ -709,7 +662,7 @@ export function ReactFlowCanvas() {
     if (currentViewMode !== 'board') {
       useViewStore.getState().setViewMode('board')
     }
-  }, [densityOverviewProgress, setNodes, setEdges, isTextToolMode, snapshotNow, recordCurrentState])
+  }, [setNodes, setEdges, isTextToolMode, snapshotNow])
 
   const handleActivateCardEditor = useCallback((cardId: string) => {
     const viewState = useViewStore.getState()
@@ -738,14 +691,13 @@ export function ReactFlowCanvas() {
 
   const onNodeClick = useCallback(
     (_event: React.MouseEvent, node: Node) => {
-      if (densityOverviewProgress >= OVERVIEW_INTERACTION_PROGRESS) return
-      editingNodeIdRef.current = node.id
+        editingNodeIdRef.current = node.id
       if (node.type === 'card') {
         const cardId = (node.data as Record<string, unknown>)?.cardId as string | undefined
         if (cardId) handleActivateCardEditor(cardId)
       }
     },
-    [densityOverviewProgress, handleActivateCardEditor],
+    [handleActivateCardEditor],
   )
 
   const onMouseMove = useCallback((event: React.MouseEvent) => {
@@ -766,14 +718,30 @@ export function ReactFlowCanvas() {
     return true
   }, [])
 
-  // 确保 Frame 节点排在数组最前面，DOM 先渲染 = paint 底层，背景不会覆盖卡片。
+  const editingCardId = useViewStore(s => s.editingCardId)
+  const canvasEditingCardId = useViewStore(s => s.canvasEditingCardId)
+  // 显示层级与拖动区域只影响 React Flow，不写回画板历史或触发保存。
   // React Flow 也通过 zIndex 控制层级（frame=-10, card=10），数组顺序作为额外保障。
   const sortedNodes = useMemo(() => {
     const frames: Node[] = []
     const others: Node[] = []
-    for (const n of nodes) (n.type === 'frame' ? frames : others).push(n)
+    for (const node of nodes) {
+      if (node.type === 'frame') {
+        frames.push(node)
+      } else if (node.type === 'text' && (node.width == null || node.height != null)) {
+        // 旧画板可能只保存 data.width。文本高度始终由当前行数决定。
+        others.push({ ...node, width: node.width ?? (Number(node.data.width) || DEFAULT_ANNOTATION_WIDTH), height: undefined })
+      } else if (node.type === 'card' && node.data.cardId === editingCardId) {
+        others.push({
+          ...node, zIndex: 1000,
+          dragHandle: canvasEditingCardId === editingCardId ? '.card-drag-handle' : undefined,
+        })
+      } else {
+        others.push(node)
+      }
+    }
     return [...frames, ...others]
-  }, [nodes])
+  }, [nodes, editingCardId, canvasEditingCardId])
 
   const selectedNodesForAlignment = useMemo(() => {
     if (isDraggingNode) return []
@@ -786,98 +754,30 @@ export function ReactFlowCanvas() {
     return selectionForAlignment.edges.filter(e => edgeIds.has(e.id))
   }, [edges, isDraggingNode, selectionForAlignment.edges])
 
-  // 多选整体缩放：组件内部从 store 订阅选中节点（card/media/text），
-  // 实时跟随节点尺寸变化（拖动缩放/图片加载等）
-  const handleMultiScaleStart = useCallback(() => {
-    record({
-      nodes: nodesRef.current.map(n => ({ ...n })),
-      edges: edgesRef.current.map(e => ({ ...e })),
-    })
-  }, [record])
-
-  const handleMultiScaleEnd = useCallback(() => {
-    record({
-      nodes: nodesRef.current.map(n => ({ ...n })),
-      edges: edgesRef.current.map(e => ({ ...e })),
-    })
-  }, [record])
-
   const onApplyAlignment = useCallback((updates: Map<string, { x: number; y: number }>) => {
-    if (recordTimerRef.current) {
-      clearTimeout(recordTimerRef.current)
-      recordTimerRef.current = null
-    }
-    const currentNodes = nodesRef.current.map(n => ({ ...n }))
-    const currentEdges = edgesRef.current.map(e => ({ ...e }))
-    const nextNodes = currentNodes.map((n) => {
+    snapshotNow()
+    const nextNodes = nodesRef.current.map((n) => {
       const pos = updates.get(n.id)
       if (!pos) return n
       return { ...n, position: { x: pos.x, y: pos.y } }
     })
 
     setNodes(nextNodes)
-    // Record the pre-alignment state for undo
-    record({
-      nodes: currentNodes,
-      edges: currentEdges,
-    })
-    record({
-      nodes: nextNodes,
-      edges: currentEdges,
-    })
-  }, [setNodes, record])
+  }, [setNodes, snapshotNow])
 
   const onApplyScale = useCallback((updates: Map<string, { x: number; y: number; width: number; height: number }>) => {
-    if (recordTimerRef.current) {
-      clearTimeout(recordTimerRef.current)
-      recordTimerRef.current = null
-    }
-    const currentNodes = nodesRef.current.map(n => ({ ...n }))
-    const currentEdges = edgesRef.current.map(e => ({ ...e }))
-    const nextNodes = currentNodes.map((n) => {
+    snapshotNow()
+    const nextNodes = nodesRef.current.map((n) => {
       const pos = updates.get(n.id)
       if (!pos) return n
       return { ...n, position: { x: pos.x, y: pos.y }, width: pos.width, height: pos.height }
     })
 
     setNodes(nextNodes)
-    record({ nodes: currentNodes, edges: currentEdges })
-    record({ nodes: nextNodes, edges: currentEdges })
-  }, [setNodes, record])
+  }, [setNodes, snapshotNow])
 
   // 看板 Frame 内的卡片之间隐藏连接线
   const visibleEdges = useMemo(() => getVisibleCanvasEdges(nodes, edges), [nodes, edges])
-  const densityOverviewInteractive = densityOverviewProgress >= OVERVIEW_INTERACTION_PROGRESS
-
-  const densityOverviewLayerMountedRef = useRef(false)
-  useEffect(() => {
-    if (densityOverviewProgress > 0) {
-      if (!densityOverviewLayerMountedRef.current) {
-        densityOverviewLayerMountedRef.current = true
-        setDensityOverviewLayerMounted(true)
-      }
-      return
-    }
-    if (!densityOverviewLayerMountedRef.current) return
-    const timer = window.setTimeout(() => {
-      densityOverviewLayerMountedRef.current = false
-      setDensityOverviewLayerMounted(false)
-    }, 240)
-    return () => window.clearTimeout(timer)
-  }, [densityOverviewProgress])
-
-  useEffect(() => {
-    if (!densityOverviewInteractive) return
-    if (isLassoMode) exitLassoMode()
-    if (isTextToolMode) exitTextToolMode()
-  }, [densityOverviewInteractive, isLassoMode, isTextToolMode])
-
-  const focusDensitySourceNode = useCallback((nodeId: string) => {
-    const node = nodesRef.current.find(candidate => candidate.id === nodeId)
-    if (!node) return
-    reactFlowInstance.current?.fitView({ nodes: [node], duration: 350, padding: 0.35, maxZoom: 1.15 })
-  }, [])
-
   const suggestedCards = useMemo(() => {
     const boardCardIds = new Set(
       nodes
@@ -922,40 +822,24 @@ export function ReactFlowCanvas() {
     return () => cancelIdle(idleId)
   }, [suggestedCards])
 
-  const editingCardId = useViewStore(s => s.editingCardId)
-
-  // 编辑中的卡片抬升 zIndex，使工具栏/悬浮 UI 不被其他卡片遮挡
-  const prevEditingCardIdRef = useRef<string | null>(null)
-  useEffect(() => {
-    const prev = prevEditingCardIdRef.current
-    prevEditingCardIdRef.current = editingCardId ?? null
-    if (prev === (editingCardId ?? null)) return
-    setNodes(nds => nds.map(n => {
-      const cardId = (n.data as Record<string, unknown>)?.cardId as string | undefined
-      if (cardId === editingCardId) return { ...n, zIndex: 1000 }
-      if (cardId === prev && n.zIndex === 1000) return { ...n, zIndex: 10 }
-      return n
-    }))
-  }, [editingCardId, setNodes])
-
   return (
     <ErrorBoundary>
 		    <div
-          className={`density-overview-enabled ${densityOverviewInteractive ? 'density-overview-interactive' : ''} w-full h-full bg-surface-app ${isLassoMode ? 'lasso-mode' : ''} ${isTextToolMode ? 'text-tool-mode' : ''}`}
+          className={`canvas-root w-full h-full bg-surface-app ${isLassoMode ? 'lasso-mode' : ''} ${isTextToolMode ? 'text-tool-mode' : ''}`}
           ref={canvasRef}
-          data-density-overview-progress={densityOverviewProgress.toFixed(3)}
-          data-density-overview-threshold={densityOverviewZoomThreshold.toFixed(3)}
           onMouseDown={handleDoubleClickMouseDown}
-          onDoubleClick={densityOverviewInteractive ? undefined : handleDoubleClick}
+          onDoubleClick={handleDoubleClick}
           onContextMenu={(e) => e.preventDefault()}
         >
 	      <MultiSelectContext.Provider value={isMultiSelected}>
         <ReactFlow
           nodes={sortedNodes}
           edges={visibleEdges}
-        onlyRenderVisibleElements
+          // 滚轮动画只在结束时提交视口。常规画板保持节点挂载，避免缩小时新露出的卡片空白。
+          onlyRenderVisibleElements={sortedNodes.length > 100}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
+        onBeforeDelete={onBeforeDelete}
         onConnect={onConnect}
         onInit={onInit}
         onPaneClick={onPaneClick}
@@ -976,12 +860,9 @@ export function ReactFlowCanvas() {
         connectionLineComponent={connectionLineComponent}
         isValidConnection={isValidConnection}
         autoPanOnNodeDrag={false}
-        panOnDrag={densityOverviewInteractive ? true : (isLassoMode ? false : fanCardsVisible ? false : [2])}
-        selectionOnDrag={!densityOverviewInteractive && !isLassoMode}
+        panOnDrag={isLassoMode ? false : fanCardsVisible ? false : [2]}
+        selectionOnDrag={!isLassoMode}
         selectionMode={SelectionMode.Partial}
-        nodesDraggable={!densityOverviewInteractive}
-        nodesConnectable={!densityOverviewInteractive}
-        elementsSelectable={!densityOverviewInteractive}
         panActivationKeyCode="Space"
         onMove={onMove}
         onMoveEnd={onMoveEnd}
@@ -996,23 +877,19 @@ export function ReactFlowCanvas() {
         <AdaptiveBackground
           color={isDarkMode ? '#ffffff' : '#18181b'}
           pattern={gridPattern}
-          visualViewportRef={densityOverviewViewportRef}
+          visualViewportRef={visualViewportRef}
           frameSchedulerRef={backgroundFrameSchedulerRef}
         />
-        {densityOverviewLayerMounted && (
-          <Suspense fallback={null}>
-            <DensityOverviewLayer
-              nodes={nodes}
-              edges={visibleEdges}
-              progress={densityOverviewProgress}
-              progressRef={densityOverviewProgressRef}
-              viewportRef={densityOverviewViewportRef}
-              frameSchedulerRef={densityOverviewFrameSchedulerRef}
-              isDarkMode={isDarkMode}
-              onFocusNode={focusDensitySourceNode}
-            />
-          </Suspense>
-        )}
+        <MiniMap
+          className="canvas-minimap"
+          position="bottom-right"
+          pannable
+          zoomable
+          nodeStrokeWidth={0}
+          nodeBorderRadius={3}
+          nodeColor={(node) => (node.type === 'frame' ? 'transparent' : 'var(--fg-quaternary)')}
+          maskColor={isDarkMode ? 'rgba(9, 10, 12, 0.55)' : 'rgba(238, 236, 231, 0.6)'}
+        />
         <AlignmentToolbar
           selectedNodes={selectedNodesForAlignment}
           selectedEdges={selectedEdgesForAlignment}
@@ -1023,10 +900,7 @@ export function ReactFlowCanvas() {
           isDraggingNode={isDraggingNode}
         />
         <MultiSelectWatcher onChange={handleMultiSelectChange} />
-        <MultiSelectionScaler
-          onScaleStart={handleMultiScaleStart}
-          onScaleEnd={handleMultiScaleEnd}
-        />
+        <MultiSelectionScaler onScaleStart={snapshotNow} />
         </ReactFlow>
       </MultiSelectContext.Provider>
       <ConnectionPreview spatialIndexRef={spatialIndexRef} reactFlowInstance={reactFlowInstance} lastMousePosRef={lastMousePosRef} />
@@ -1133,7 +1007,6 @@ export function ReactFlowCanvas() {
                         className: 'card-node-landing',
                       },
                     ])
-                    setTimeout(() => recordCurrentState(), 0)
                   }}
                   aria-label={`将卡片「${card.title || '无标题'}」添加到画布`}
                   className={`suggested-card group flex flex-col bg-surface-card border border-line-default rounded-xl cursor-pointer overflow-hidden ${isFloating ? 'suggested-card-floating' : ''}`}

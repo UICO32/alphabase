@@ -7,6 +7,7 @@ import {
   BACKUP_FORMAT_VERSION,
   createAutomaticBackup,
   exportCurrentWorkspace,
+  exportExistingBackup,
   inspectRestoreResidue,
   restoreBackup,
   validateBackupFolder,
@@ -25,10 +26,10 @@ async function createWorkspace(root: string): Promise<string> {
   for (const directory of ['cards', 'boards', 'trash', 'media']) {
     await mkdir(join(workspace, directory), { recursive: true })
   }
-  await writeFile(join(workspace, 'cards', 'card-1.json'), JSON.stringify({ id: 'card-1' }))
-  await writeFile(join(workspace, 'boards', 'board-1.json'), JSON.stringify({ version: 2 }))
+  await writeFile(join(workspace, 'cards', 'card-1.json'), JSON.stringify({ id: 'card-1', content: '[]' }))
+  await writeFile(join(workspace, 'boards', 'board-1.json'), JSON.stringify({ version: 2, nodes: [], edges: [] }))
   await writeFile(join(workspace, 'boards', '_manifest.json'), JSON.stringify({ boards: [{ id: 'board-1' }] }))
-  await writeFile(join(workspace, 'trash', 'old.trash.json'), JSON.stringify({ id: 'trash-1' }))
+  await writeFile(join(workspace, 'trash', 'old.trash.json'), JSON.stringify({ id: 'trash-1', cardId: 'old' }))
   await writeFile(join(workspace, 'media', 'photo.png'), new Uint8Array([0, 1, 2, 255]))
   await writeFile(join(workspace, '_metadata.json'), JSON.stringify({ version: 1, cardCount: 1, boardCount: 1, lastModified: 1 }))
   return workspace
@@ -57,6 +58,7 @@ describe('backup service', () => {
       cardCount: 1,
       boardCount: 1,
       trashItemCount: 1,
+      projectCount: 0,
       mediaFileCount: 1,
     })
     expect([...await readFile(join(result.path!, 'media', 'photo.png'))]).toEqual([0, 1, 2, 255])
@@ -68,7 +70,7 @@ describe('backup service', () => {
     await mkdir(join(legacy, 'cards'), { recursive: true })
     await mkdir(join(legacy, 'boards'), { recursive: true })
     await mkdir(join(legacy, 'trash'), { recursive: true })
-    await writeFile(join(legacy, 'cards', 'card.json'), JSON.stringify({ id: 'card' }))
+    await writeFile(join(legacy, 'cards', 'card.json'), JSON.stringify({ id: 'card', content: '[]' }))
     await writeFile(join(legacy, 'boards', '_manifest.json'), JSON.stringify({ boards: [] }))
 
     const summary = await validateBackupFolder(legacy)
@@ -78,6 +80,11 @@ describe('backup service', () => {
       'Legacy backup has no media directory',
       'Legacy backup has no workspace metadata',
     ]))
+    const exported = await exportExistingBackup(legacy, join(root, 'downloads'))
+    expect(exported.success).toBe(true)
+    const entries = await readdir(exported.path!)
+    expect(entries).not.toContain('media')
+    expect(entries).not.toContain('projects')
   })
 
   it('rejects invalid JSON, missing board references, and manifest count mismatches', async () => {
@@ -87,7 +94,7 @@ describe('backup service', () => {
     await writeFile(join(result.path!, 'cards', 'card-1.json'), '{broken')
     await expect(validateBackupFolder(result.path!)).rejects.toThrow('Invalid card JSON')
 
-    await writeFile(join(result.path!, 'cards', 'card-1.json'), JSON.stringify({ id: 'card-1' }))
+    await writeFile(join(result.path!, 'cards', 'card-1.json'), JSON.stringify({ id: 'card-1', content: '[]' }))
     await writeFile(join(result.path!, 'boards', '_manifest.json'), JSON.stringify({ boards: [{ id: 'missing' }] }))
     await expect(validateBackupFolder(result.path!)).rejects.toThrow('references missing file')
 
@@ -117,18 +124,18 @@ describe('backup service', () => {
     const root = await temporaryRoot()
     const workspace = await createWorkspace(root)
     const sourceResult = await createAutomaticBackup(workspace, 1_700_000_000_003)
-    await writeFile(join(sourceResult.path!, 'cards', 'card-1.json'), JSON.stringify({ id: 'restored' }))
+    await writeFile(join(sourceResult.path!, 'cards', 'card-1.json'), JSON.stringify({ id: 'card-1', content: '[]', title: 'restored' }))
     const manifestPath = join(sourceResult.path!, 'backup-manifest.json')
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
     await writeFile(manifestPath, JSON.stringify(manifest))
-    await writeFile(join(workspace, 'cards', 'card-1.json'), JSON.stringify({ id: 'current' }))
+    await writeFile(join(workspace, 'cards', 'card-1.json'), JSON.stringify({ id: 'card-1', content: '[]', title: 'current' }))
 
     const restored = await restoreBackup(workspace, sourceResult.path!)
 
     expect(restored.success).toBe(true)
     expect(restored.safetyBackupPath).toBeTruthy()
-    expect(JSON.parse(await readFile(join(workspace, 'cards', 'card-1.json'), 'utf8'))).toEqual({ id: 'restored' })
-    expect(JSON.parse(await readFile(join(restored.safetyBackupPath!, 'cards', 'card-1.json'), 'utf8'))).toEqual({ id: 'current' })
+    expect(JSON.parse(await readFile(join(workspace, 'cards', 'card-1.json'), 'utf8'))).toEqual({ id: 'card-1', content: '[]', title: 'restored' })
+    expect(JSON.parse(await readFile(join(restored.safetyBackupPath!, 'cards', 'card-1.json'), 'utf8'))).toEqual({ id: 'card-1', content: '[]', title: 'current' })
   })
 
   it('round-trips an exported backup through external replacement', async () => {
@@ -137,13 +144,13 @@ describe('backup service', () => {
     const exported = await exportCurrentWorkspace(workspace, join(root, 'Downloads'), 1_700_000_000_004)
     expect(exported.success).toBe(true)
 
-    await writeFile(join(workspace, 'cards', 'card-1.json'), JSON.stringify({ id: 'changed-after-export' }))
+    await writeFile(join(workspace, 'cards', 'card-1.json'), JSON.stringify({ id: 'card-1', content: '[]', title: 'changed-after-export' }))
     const restored = await restoreBackup(workspace, exported.path!)
 
     expect(restored).toMatchObject({ success: true, path: exported.path })
-    expect(JSON.parse(await readFile(join(workspace, 'cards', 'card-1.json'), 'utf8'))).toEqual({ id: 'card-1' })
+    expect(JSON.parse(await readFile(join(workspace, 'cards', 'card-1.json'), 'utf8'))).toEqual({ id: 'card-1', content: '[]' })
     expect(JSON.parse(await readFile(join(restored.safetyBackupPath!, 'cards', 'card-1.json'), 'utf8')))
-      .toEqual({ id: 'changed-after-export' })
+      .toEqual({ id: 'card-1', content: '[]', title: 'changed-after-export' })
   })
 
   it('does not mutate the workspace when external validation fails', async () => {
@@ -155,7 +162,7 @@ describe('backup service', () => {
     const result = await restoreBackup(workspace, invalid)
 
     expect(result).toMatchObject({ success: false, stage: 'validation' })
-    expect(JSON.parse(await readFile(join(workspace, 'cards', 'card-1.json'), 'utf8'))).toEqual({ id: 'card-1' })
+    expect(JSON.parse(await readFile(join(workspace, 'cards', 'card-1.json'), 'utf8'))).toEqual({ id: 'card-1', content: '[]' })
   })
 
   describe('恢复中断残留检测', () => {

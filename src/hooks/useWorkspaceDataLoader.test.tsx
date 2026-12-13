@@ -26,7 +26,7 @@ vi.mock('../services/WorkspaceService', () => {
     }
     async loadMetadata() { return null }
     async loadAllProjects() { return new Map() }
-    async loadAllBoards() { return new Map() }
+    async loadAllBoards() { return new Map([[`board-${this.path}`, { version: 2, nodes: [], edges: [] }]]) }
     async loadAllTrash() { return [] }
     async cleanExpiredTrash() {}
     async saveMetadata() {}
@@ -45,6 +45,7 @@ vi.mock('../sync/syncEngine', () => {
     async stop() {}
     async flushAll() {}
     scheduleWriteBoard() {}
+    scheduleWriteMetadata() {}
     scheduleWriteCard() {}
     getWorkspacePath() { return this.path }
     isRunning() { return true }
@@ -102,10 +103,6 @@ vi.mock('../media/migrateInlineMediaNodes', () => ({
 
 vi.mock('../media/imagePipeline', () => ({
   storeImageDataUrlForWorkspace: vi.fn(async () => null),
-}))
-
-vi.mock('../components/editor/cardEditorLoader', () => ({
-  preloadCardEditor: vi.fn(),
 }))
 
 vi.mock('../platform/electronCapabilities', () => ({

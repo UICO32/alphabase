@@ -3,6 +3,12 @@ export {}
 declare global {
   const __APP_VERSION__: string
   const __DEV__: boolean
+  interface WorkspaceCurrentSummary {
+    cardCount: number
+    boardCount: number
+    modifiedAt: number | null
+    metadata: { cardCount: number; boardCount: number; lastModified: number } | null
+  }
   interface BackupSummary {
     path: string
     timestamp: string
@@ -16,6 +22,7 @@ declare global {
   }
   interface BackupOperationResult {
     success: boolean
+    message?: string
     stage?: 'selection' | 'validation' | 'safety-backup' | 'staging' | 'replacement' | 'reload' | 'export'
     error?: string
     path?: string
@@ -74,11 +81,13 @@ declare global {
         selectExternal: () => Promise<BackupOperationResult | null>
         createAutomatic: (workspacePath: string) => Promise<BackupOperationResult>
         listRecent: (workspacePath: string) => Promise<BackupSummary[]>
+        inspectCurrent?: (workspacePath: string) => Promise<WorkspaceCurrentSummary>
         inspectResidue: (workspacePath: string) => Promise<RestoreResidue[]>
         exportCurrent: (workspacePath: string) => Promise<BackupOperationResult>
         exportRecent: (workspacePath: string, timestamp: string) => Promise<BackupOperationResult>
         restoreExternal: (workspacePath: string, sourcePath: string) => Promise<BackupOperationResult>
         restoreRecent: (workspacePath: string, timestamp: string) => Promise<BackupOperationResult>
+        repair?: (workspacePath: string) => Promise<BackupOperationResult>
         openExportDirectory: (directoryPath: string) => Promise<void>
       }
       shell: {
@@ -92,25 +101,6 @@ declare global {
       }
       clipper: {
         clip: (url: string, workspacePath?: string) => Promise<{ title: string; html: string; markdown: string; sourceUrl: string; sourceName: string; favicon?: string; images: Array<{ originalUrl: string; localFilename: string; originalSize: number; compressedSize: number }> }>
-        agentReachBrowse: (req: {
-          platform: 'twitter' | 'bilibili' | 'youtube' | 'xiaohongshu'
-          action: 'search' | 'hot' | 'rank' | 'trending'
-          query?: string
-          limit?: number
-          workspacePath?: string
-        }) => Promise<{
-          items: Array<{
-            id: string
-            title: string
-            author?: string
-            url: string
-            thumbnail?: string
-            description?: string
-            stats?: Record<string, string | number>
-            duration?: string
-          }>
-          hasMore: boolean
-        }>
       }
       flomo: {
         login: (email: string, password: string) => Promise<{ accessToken: string }>

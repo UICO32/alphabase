@@ -93,6 +93,9 @@ const MAX_INCREMENTAL_RETRIES = 3
 const INCREMENTAL_RETRY_DELAY = 1000
 
 export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
+  let workspaceVersion = 0
+  let clusterRequest = 0
+  let removalTimer: ReturnType<typeof setTimeout> | undefined
   const getEmbedding = () => {
     const capabilities = getElectronCapabilities()
     return capabilities.ok ? capabilities.value.embedding : null
@@ -209,6 +212,10 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
   downloadCurrentFile: '',
 
   init: async (workspacePath: string) => {
+    ++workspaceVersion
+    ++clusterRequest
+    clearTimeout(removalTimer)
+    set({ clusterResult: null })
     const embedding = getEmbedding()
     if (!embedding) return
     try {
@@ -373,8 +380,10 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
   cluster: async (minClusterSize = 2, clusterThreshold?: number) => {
     const embedding = getEmbedding()
     if (!embedding) return null
+    const request = ++clusterRequest
     try {
       const result = await embedding.cluster(minClusterSize, clusterThreshold)
+      if (request !== clusterRequest) return null
       if (result.error) {
         console.error('[embeddingStore] cluster error:', result.error)
         return null
@@ -382,6 +391,7 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
       set({ clusterResult: result })
       return result
     } catch (err: any) {
+      if (request !== clusterRequest) return null
       console.error('[embeddingStore] cluster failed:', err.message)
       return null
     }
@@ -490,15 +500,20 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
   },
 
   removeVector: async (cardId: string) => {
+    pendingIndexCardIds.delete(cardId)
+    pendingIndexRetryCounts.delete(cardId)
     const capabilities = getElectronCapabilities()
     if (!capabilities.ok) return capabilities
     const embedding = capabilities.value.embedding
-
+    const version = workspaceVersion
     try {
-      await embedding.removeVector(cardId)
-      const status = await embedding.getStatus()
-      if (status.docCount > 0 || status.initialized) {
-        await get().cluster()
+      const result = await embedding.removeVector(cardId)
+      if (result.error) throw new Error(result.error)
+      // 未建索引的空白卡没有向量，取消新卡时无需扫描目录或重算全库。
+      if (result.success && version === workspaceVersion) {
+        ++clusterRequest
+        clearTimeout(removalTimer)
+        removalTimer = setTimeout(() => { void get().cluster() }, 150)
       }
       return { ok: true, value: undefined }
     } catch (err) {

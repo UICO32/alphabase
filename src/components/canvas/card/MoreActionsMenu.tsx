@@ -1,5 +1,6 @@
 import { memo } from 'react'
-import { Check, Move, Palette, X } from 'lucide-react'
+import { RadioGroup, RadioItem } from '@radix-ui/react-dropdown-menu'
+import { Check, Globe, Move, X } from 'lucide-react'
 import { useBoardStore } from '../../../stores/boardStore'
 import { useThemeStore } from '../../../stores/themeStore'
 import { CARD_COLORS, type CardColor } from '../../../types/card'
@@ -16,6 +17,8 @@ import {
 
 interface MoreActionsMenuProps {
   color: CardColor
+  onOpenChange: (open: boolean) => void
+  onToggleWebView?: () => void
   onRemoveFromBoard: () => void
   onMoveToBoard: (boardId: string) => void
   onColorChange: (color: CardColor) => void
@@ -37,6 +40,8 @@ const COLOR_LABELS: Record<CardColor, string> = {
 
 export const MoreActionsMenu = memo(function MoreActionsMenu({
   color,
+  onOpenChange,
+  onToggleWebView,
   onRemoveFromBoard,
   onMoveToBoard,
   onColorChange,
@@ -48,7 +53,7 @@ export const MoreActionsMenu = memo(function MoreActionsMenu({
   const otherBoards = boards.filter(board => board.id !== activeBoardId)
 
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
@@ -56,36 +61,42 @@ export const MoreActionsMenu = memo(function MoreActionsMenu({
         className="w-[200px]"
         style={{ backgroundColor: isDarkMode ? '#242426' : '#FFFFFF' }}
       >
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger>
-            <Palette aria-hidden="true" />
-            选择颜色
-          </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent
-            className="min-w-[160px]"
-            style={{ backgroundColor: isDarkMode ? '#242426' : '#FFFFFF' }}
-          >
-            {(Object.keys(CARD_COLORS) as CardColor[]).map(cardColor => (
-              <DropdownMenuItem
-                key={cardColor}
-                aria-label={`卡片颜色：${COLOR_LABELS[cardColor]}`}
-                onSelect={() => onColorChange(cardColor)}
+        <div className="px-2 pb-1 pt-1.5 text-xs font-medium text-fg-secondary">卡片颜色</div>
+        <RadioGroup value={color} aria-label="卡片颜色" className="grid grid-cols-5 gap-0.5 px-1 pb-1">
+          {(Object.keys(CARD_COLORS) as CardColor[]).map(cardColor => (
+            <RadioItem
+              key={cardColor}
+              value={cardColor}
+              aria-label={`卡片颜色：${COLOR_LABELS[cardColor]}`}
+              title={COLOR_LABELS[cardColor]}
+              className="flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-md outline-none data-[highlighted]:bg-surface-card-hover data-[highlighted]:ring-1 data-[highlighted]:ring-inset data-[highlighted]:ring-line-default"
+              onSelect={() => onColorChange(cardColor)}
+            >
+              <span
+                aria-hidden="true"
+                className="grid size-5 place-items-center rounded-full border"
+                style={{
+                  backgroundColor: isDarkMode
+                    ? CARD_COLORS[cardColor].fillDark
+                    : CARD_COLORS[cardColor].fillLight,
+                  borderColor: isDarkMode
+                    ? CARD_COLORS[cardColor].strokeDark ?? CARD_COLORS[cardColor].stroke
+                    : CARD_COLORS[cardColor].stroke,
+                }}
               >
-                <span
-                  aria-hidden="true"
-                  className="size-3.5 shrink-0 rounded-full border border-line-default"
-                  style={{
-                    backgroundColor: isDarkMode
-                      ? CARD_COLORS[cardColor].fillDark
-                      : CARD_COLORS[cardColor].fillLight,
-                  }}
-                />
-                <span className="flex-1">{COLOR_LABELS[cardColor]}</span>
-                {color === cardColor && <Check aria-label="当前颜色" />}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
+                {color === cardColor && <Check size={12} />}
+              </span>
+            </RadioItem>
+          ))}
+        </RadioGroup>
+        <DropdownMenuSeparator />
+
+        {onToggleWebView && (
+          <DropdownMenuItem onSelect={onToggleWebView}>
+            <Globe aria-hidden="true" />
+            切换网页预览
+          </DropdownMenuItem>
+        )}
 
         {otherBoards.length > 0 && (
           <DropdownMenuSub>

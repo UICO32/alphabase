@@ -23,6 +23,20 @@ html, body, #root {
 
 /* 未选中/未编辑态卡片用 clip-path 裁切内容，选中态描边即时消失避免圆角残影；
    round 半径与 rounded-xl（--radius-xl: 18px）保持一致，避免直角裁切把圆角切出锯齿 */
+/* 卡片描边按缩放反算宽度（--card-inv-zoom 由 ReactFlowCanvas 写在卡片元素上）。
+   注册为非继承属性，避免每次缩放更新时让卡片内部的全部文本节点重算样式。 */
+@property --card-inv-zoom {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 1;
+}
+
+/* 卡片是独立的布局/样式区域：输入、hover、改高只重算当前卡片。
+   不能加 paint（会裁掉连接手柄、阴影），也不能加 size（卡片高度靠内容测量）。 */
+.card-node-default {
+  contain: layout style;
+}
+
 .card-node-default.overflow-hidden {
   clip-path: inset(0 round var(--radius-xl));
   transition: clip-path 80ms ease, box-shadow 80ms ease, border-color 80ms ease;
@@ -33,6 +47,12 @@ html, body, #root {
   transition: clip-path 80ms ease, box-shadow 80ms ease, border-color 80ms ease;
 }
 
+/* 缩略图（低倍率预览）状态下直接隐藏卡片描边：位图缩放会把 1px 描边拉粗、发虚，
+   预览卡片不需要这条边；收起预览回到正文时恢复。高倍率态全程保留描边。 */
+[data-zoom-preview-visible='true'] .card-node-default {
+  box-shadow: none !important;
+}
+
 .react-flow__renderer,
 .react-flow__viewport {
   background: transparent !important;
@@ -40,6 +60,21 @@ html, body, #root {
 
 .react-flow__pane { cursor: default !important; }
 .react-flow__pane.dragging { cursor: grabbing !important; }
+
+.canvas-minimap {
+  width: 176px;
+  height: 116px;
+  border-radius: var(--radius-lg, 12px);
+  border: 1px solid var(--line-default);
+  background: var(--surface-panel);
+  overflow: hidden;
+  transition: opacity 150ms ease;
+  opacity: 0.72;
+}
+
+.canvas-minimap:hover {
+  opacity: 1;
+}
 
 /* 全局隐藏滚动条，保留滚动功能 */
 * {
@@ -118,6 +153,65 @@ html, body, #root {
   z-index: 102;
 }
 
+/* 卡片的外沿持续可命中，悬停时出现的缩放控件与它保持重叠。 */
+.card-node-default[data-resize-edges="true"]::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  z-index: -1;
+}
+
+.canvas-card-resize-edge.react-flow__resize-control.line,
+.canvas-card-resize-corner.react-flow__resize-control.handle {
+  background: transparent;
+  border: 0;
+  transform: none;
+}
+
+.canvas-card-resize-edge.react-flow__resize-control.line:is(.left, .right) {
+  top: 8px;
+  bottom: 8px;
+  width: 10px !important;
+  height: auto;
+}
+
+.canvas-card-resize-edge.react-flow__resize-control.line:is(.top, .bottom) {
+  left: 8px;
+  right: 8px;
+  width: auto;
+  height: 10px !important;
+}
+
+.canvas-card-resize-edge.react-flow__resize-control.line.left { left: -6px !important; }
+.canvas-card-resize-edge.react-flow__resize-control.line.right { left: auto; right: -6px !important; }
+.canvas-card-resize-edge.react-flow__resize-control.line.top { top: -6px !important; }
+.canvas-card-resize-edge.react-flow__resize-control.line.bottom { top: auto; bottom: -6px !important; }
+
+.canvas-card-resize-corner.react-flow__resize-control.handle {
+  width: 16px;
+  height: 16px;
+}
+
+.canvas-card-summary {
+  position: absolute;
+  top: -24px;
+  right: -36px;
+  z-index: 200;
+  display: flex;
+  width: 42px;
+}
+
+/* 卡片右上角到摘要按钮之间保留连续的悬停区域。 */
+.canvas-card-summary::before {
+  content: '';
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 8px;
+}
+
+.card-body-text { cursor: text; }
+.card-node-connection-target .card-body-text { cursor: crosshair; }
+
 /* 卡片操作按钮 — hover/active 用 color-mix 透明叠加，亮暗模式自适应 */
 .action-icon-btn {
   display: flex;
@@ -143,6 +237,15 @@ html, body, #root {
   -webkit-backdrop-filter: var(--blur-panel);
   backdrop-filter: var(--blur-panel);
   background-color: var(--surface-panel);
+}
+
+/* 窄边框只需较小的采样范围。宽侧栏仍用面板模糊，滚动时不切换材质。 */
+.workspace-chrome-piece,
+.workspace-chrome-corner,
+.workspace-chrome-strip-top,
+.workspace-chrome-strip-bottom,
+.workspace-chrome-strip[data-narrow="true"] {
+  --blur-panel: blur(12px) saturate(180%);
 }
 
 .workspace-chrome-surface {
@@ -319,7 +422,7 @@ html, body, #root {
 }
 
 .ui-dialog-content.card-edit-dialog-motion[data-state='open'] {
-  animation: card-edit-dialog-source-morph 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: card-edit-dialog-source-morph 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
   transform-origin: top left;
   backface-visibility: hidden;
   will-change: opacity, transform;
@@ -682,7 +785,7 @@ html[data-card-library-dragging='true'] .workspace-drawer-overlay {
 }
 
 .card-library-card-reveal {
-  animation: card-library-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: card-library-card-enter 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

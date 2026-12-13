@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { createElement } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -28,17 +30,17 @@ describe('Dialog foundation', () => {
         actualCards: 1,
         expectedBoards: 1,
         actualBoards: 1,
+        metadataTime: Date.now(),
         diffItems: [],
       },
-      hasBackup: false,
       latestBackup: null,
       onChoice,
     }))
 
-    const dialog = screen.getByRole('dialog', { name: '检测到工作区数据不完整' })
+    const dialog = screen.getByRole('dialog', { name: '修复工作区' })
     fireEvent.keyDown(dialog, { key: 'Escape' })
 
-    expect(screen.getByRole('dialog', { name: '检测到工作区数据不完整' })).toBe(dialog)
+    expect(screen.getByRole('dialog', { name: '修复工作区' })).toBe(dialog)
     expect(onChoice).not.toHaveBeenCalled()
   })
 })

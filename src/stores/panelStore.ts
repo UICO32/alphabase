@@ -12,8 +12,8 @@ interface PanelStore {
   setRightPanelCollapsed: (collapsed: boolean) => void
   rightPanelWidth: number
   setRightPanelWidth: (width: number) => void
-  rightPanelActiveTab: 'library' | 'editor' | 'channels'
-  setRightPanelActiveTab: (tab: 'library' | 'editor' | 'channels') => void
+  rightPanelActiveTab: 'library' | 'editor'
+  setRightPanelActiveTab: (tab: 'library' | 'editor') => void
 
   userSwitchedTab: boolean
   markUserSwitchedTab: () => void

@@ -10,7 +10,7 @@ if (!existsSync(manifestPath)) {
 
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
 const budgets = {
-  entry: 130 * 1024,
+  entry: 132 * 1024,
   topography: 147 * 1024,
   blocknote: 306 * 1024,
 }

@@ -3,6 +3,7 @@ import {
   copyFile,
   lstat,
   mkdir,
+  mkdtemp,
   readFile,
   readdir,
   rename,
@@ -12,12 +13,13 @@ import {
 } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isMediaFilenameSafe } from './workspacePaths'
+import { isWorkspaceRecord } from '../src/utils/workspace/records'
 
 export const BACKUP_FORMAT_VERSION = 1
 export const BACKUP_APP_ID = 'com.alphabase.canvas-v2'
 export const BACKUP_DIRECTORY_NAME = 'Abase Backups'
 
-const DATA_DIRECTORIES = ['cards', 'boards', 'trash', 'media'] as const
+const DATA_DIRECTORIES = ['cards', 'boards', 'trash', 'media', 'projects'] as const
 const MANIFEST_FILENAME = 'backup-manifest.json'
 const METADATA_FILENAME = '_metadata.json'
 const MAX_AUTOMATIC_BACKUPS = 10
@@ -40,6 +42,7 @@ export interface BackupManifest {
   boardCount: number
   trashItemCount: number
   mediaFileCount: number
+  projectCount?: number
 }
 
 export interface BackupSummary {
@@ -93,8 +96,9 @@ async function pathExists(path: string): Promise<boolean> {
   try {
     await access(path)
     return true
-  } catch {
-    return false
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return false
+    throw error
   }
 }
 
@@ -178,12 +182,19 @@ export async function validateBackupFolder(root: string): Promise<BackupSummary>
   const boards = await listSafeFiles(rootPath, 'boards')
   const trash = await listSafeFiles(rootPath, 'trash')
   const media = await listSafeFiles(rootPath, 'media')
-
-  await Promise.all(cards.map(file => parseJSONFile(join(rootPath, 'cards', file), `card JSON ${file}`)))
-  await Promise.all(trash.map(file => parseJSONFile(join(rootPath, 'trash', file), `trash JSON ${file}`)))
-  await Promise.all(boards.map(file => parseJSONFile(join(rootPath, 'boards', file), `board JSON ${file}`)))
+  const projects = await listSafeFiles(rootPath, 'projects')
+  for (const [directory, files] of Object.entries({ cards, boards, trash, projects })) {
+    for (let start = 0; start < files.length; start += 32) {
+      await Promise.all(files.slice(start, start + 32).map(async file => {
+        const label = `${directory.replace(/s$/, '')} JSON ${file}`
+        const data = await parseJSONFile(join(rootPath, directory, file), label)
+        if (!isWorkspaceRecord(directory, file, data)) throw new Error(`Invalid ${label}: unexpected structure`)
+      }))
+    }
+  }
 
   const boardFiles = boards.filter(file => file !== '_manifest.json')
+  const boardFileNames = new Set(boardFiles)
   const boardManifestPath = join(rootPath, 'boards', '_manifest.json')
   if (await pathExists(boardManifestPath)) {
     const parsed = await parseJSONFile(boardManifestPath, 'board manifest')
@@ -195,7 +206,7 @@ export async function validateBackupFolder(root: string): Promise<BackupSummary>
       }
       const id = (item as { id: string }).id
       assertSafeFilename(`${id}.json`, 'boards')
-      if (!boardFiles.includes(`${id}.json`)) {
+      if (!boardFileNames.has(`${id}.json`)) {
         throw new Error(`Board manifest references missing file: ${id}.json`)
       }
     }
@@ -204,7 +215,10 @@ export async function validateBackupFolder(root: string): Promise<BackupSummary>
   }
 
   const metadataPath = join(rootPath, METADATA_FILENAME)
-  if (await pathExists(metadataPath)) await parseJSONFile(metadataPath, 'workspace metadata')
+  if (await pathExists(metadataPath) &&
+    !isWorkspaceRecord('metadata', METADATA_FILENAME, await parseJSONFile(metadataPath, 'workspace metadata'))) {
+    throw new Error('Invalid workspace metadata')
+  }
 
   let createdAt = Number(timestampFromPath(rootPath, Date.now()))
   if (!Number.isFinite(createdAt)) createdAt = (await stat(rootPath)).mtimeMs
@@ -217,6 +231,10 @@ export async function validateBackupFolder(root: string): Promise<BackupSummary>
       throw new Error(`Unsupported backup format version: ${String(manifest.formatVersion)}`)
     }
     if (manifest.applicationId !== BACKUP_APP_ID) throw new Error('Backup application identifier does not match')
+    if (manifest.projectCount !== undefined &&
+      (manifest.projectCount !== projects.length || !(await pathExists(join(rootPath, 'projects'))))) {
+      throw new Error('Backup manifest projectCount does not match folder contents')
+    }
     if (typeof manifest.createdAt !== 'number') throw new Error('Backup manifest creation time is invalid')
     const expected = {
       cardCount: cards.length,
@@ -256,6 +274,7 @@ async function copyDirectory(source: string, destination: string, allowMissing =
     if (allowMissing) return
     throw new Error(`Missing source directory: ${source}`)
   }
+  if ((await lstat(source)).isSymbolicLink()) throw new Error(`Cannot copy linked directory: ${source}`)
   const entries = await readdir(source, { withFileTypes: true })
   for (const entry of entries) {
     if (entry.isSymbolicLink() || !entry.isFile()) throw new Error(`Cannot copy linked or nested entry: ${entry.name}`)
@@ -289,6 +308,7 @@ async function writeManifest(backupPath: string, createdAt: number): Promise<Bac
     boardCount: boards.length,
     trashItemCount: trash.length,
     mediaFileCount: media.length,
+    projectCount: (await listSafeFiles(backupPath, 'projects')).length,
   }
   await writeFile(join(backupPath, MANIFEST_FILENAME), JSON.stringify(manifest, null, 2), 'utf8')
   return validateBackupFolder(backupPath)
@@ -296,7 +316,8 @@ async function writeManifest(backupPath: string, createdAt: number): Promise<Bac
 
 async function populateBackup(workspacePath: string, backupPath: string, createdAt: number): Promise<BackupSummary> {
   for (const directory of DATA_DIRECTORIES) {
-    await copyDirectory(join(workspacePath, directory), join(backupPath, directory))
+    const optional = directory === 'media' || directory === 'projects'
+    await copyDirectory(join(workspacePath, directory), join(backupPath, directory), optional)
   }
 
   const metadataSource = join(workspacePath, METADATA_FILENAME)
@@ -322,25 +343,38 @@ export async function createAutomaticBackup(
 ): Promise<BackupOperationResult> {
   try {
     const backupBase = join(workspacePath, '.backups')
-    const backupPath = await uniqueDirectory(backupBase, now, true)
+    await mkdir(backupBase, { recursive: true })
+    if ((await lstat(backupBase)).isSymbolicLink()) throw new Error('Backup directory cannot be a symbolic link')
+    const stage = await mkdtemp(join(backupBase, '.creating-'))
+    let published: BackupSummary
     try {
-      const summary = await populateBackup(workspacePath, backupPath, now)
+      const summary = await populateBackup(workspacePath, stage, now)
+      let timestamp = now
+      while (await pathExists(join(backupBase, String(timestamp)))) timestamp++
+      const path = join(backupBase, String(timestamp))
+      await renameForReplacement(stage, path)
+      published = { ...summary, path, timestamp: String(timestamp) }
+    } catch (error) {
+      await rm(stage, { recursive: true, force: true }).catch(() => undefined)
+      throw error
+    }
+    try {
       const entries = await readdir(backupBase, { withFileTypes: true })
       const directories = entries
         .filter(entry => entry.isDirectory() && /^\d+$/.test(entry.name))
         .map(entry => entry.name)
         .sort((a, b) => Number(a) - Number(b))
       while (directories.length > MAX_AUTOMATIC_BACKUPS) {
-        const removableIndex = directories.findIndex(name => resolve(join(backupBase, name)) !== resolve(preservePath ?? ''))
+        const removableIndex = directories.findIndex(name => name !== published.timestamp &&
+          resolve(join(backupBase, name)) !== resolve(preservePath ?? ''))
         if (removableIndex === -1) break
         const [oldest] = directories.splice(removableIndex, 1)
         await rm(join(backupBase, oldest), { recursive: true, force: true })
       }
-      return { success: true, path: backupPath, summary }
     } catch (error) {
-      await rm(backupPath, { recursive: true, force: true })
-      throw error
+      published.warnings.push(`旧备份清理失败：${errorMessage(error)}`)
     }
+    return { success: true, path: published.path, summary: published }
   } catch (error) {
     return { success: false, stage: 'safety-backup', error: errorMessage(error) }
   }
@@ -378,7 +412,8 @@ export async function exportExistingBackup(sourcePath: string, downloadsPath: st
     const sourceSummary = await validateBackupFolder(sourcePath)
     exportPath = await uniqueDirectory(parent, now, false)
     for (const directory of DATA_DIRECTORIES) {
-      await copyDirectory(join(sourcePath, directory), join(exportPath, directory))
+      if (!await pathExists(join(sourcePath, directory))) continue
+      await copyDirectory(join(sourcePath, directory), join(exportPath, directory), false)
     }
     for (const filename of [METADATA_FILENAME, MANIFEST_FILENAME]) {
       const source = join(sourcePath, filename)
@@ -392,9 +427,7 @@ export async function exportExistingBackup(sourcePath: string, downloadsPath: st
         lastModified: sourceSummary.createdAt,
       }, null, 2), 'utf8')
     }
-    const summary = sourceSummary.format === 'current'
-      ? await validateBackupFolder(exportPath)
-      : await writeManifest(exportPath, sourceSummary.createdAt)
+    const summary = await validateBackupFolder(exportPath)
     return { success: true, path: exportPath, summary }
   } catch (error) {
     if (exportPath) await rm(exportPath, { recursive: true, force: true }).catch(() => undefined)
@@ -456,20 +489,29 @@ export async function restoreBackup(workspacePath: string, sourcePath: string): 
   const movedExisting: string[] = []
   const installed: string[] = []
   try {
-    for (const name of [...DATA_DIRECTORIES, METADATA_FILENAME]) {
+    // 旧备份中不存在的区域不能用暂存时创建的空目录替换。
+    const names: string[] = ['cards', 'boards', 'trash', METADATA_FILENAME]
+    for (const optional of ['media', 'projects']) {
+      if (await pathExists(join(sourcePath, optional))) names.push(optional)
+    }
+    for (const name of names) {
       const current = join(workspacePath, name)
       if (await pathExists(current)) {
         await renameForReplacement(current, join(rollbackPath, name))
         movedExisting.push(name)
       }
     }
-    for (const name of [...DATA_DIRECTORIES, METADATA_FILENAME]) {
+    for (const name of names) {
       await renameForReplacement(join(stagePath, name), join(workspacePath, name))
       installed.push(name)
     }
     await validateBackupFolder(workspacePath)
-    await rm(stagePath, { recursive: true, force: true })
-    await rm(rollbackPath, { recursive: true, force: true })
+    // 验证通过已提交。清理失败不能触发回滚，尤其不能在旧文件已部分清理后删除新文件。
+    for (const path of [stagePath, rollbackPath]) {
+      await rm(path, { recursive: true, force: true }).catch(() => {
+        sourceSummary.warnings.push(`恢复已完成，未清理目录：${path}`)
+      })
+    }
     return {
       success: true,
       path: sourcePath,
@@ -477,21 +519,21 @@ export async function restoreBackup(workspacePath: string, sourcePath: string): 
       summary: sourceSummary,
     }
   } catch (error) {
+    const failed: string[] = []
     for (const name of installed.reverse()) {
-      await rm(join(workspacePath, name), { recursive: true, force: true }).catch(() => undefined)
+      await renameForReplacement(join(workspacePath, name), join(stagePath, name)).catch(() => failed.push(name))
     }
     for (const name of movedExisting.reverse()) {
-      const rollbackItem = join(rollbackPath, name)
-      if (await pathExists(rollbackItem)) {
-        await renameForReplacement(rollbackItem, join(workspacePath, name)).catch(() => undefined)
-      }
+      await renameForReplacement(join(rollbackPath, name), join(workspacePath, name)).catch(() => failed.push(name))
     }
-    await rm(stagePath, { recursive: true, force: true }).catch(() => undefined)
-    await rm(rollbackPath, { recursive: true, force: true }).catch(() => undefined)
+    if (!failed.length) {
+      await rm(stagePath, { recursive: true, force: true }).catch(() => undefined)
+      await rm(rollbackPath, { recursive: true, force: true }).catch(() => undefined)
+    }
     return {
       success: false,
       stage: 'replacement',
-      error: errorMessage(error),
+      error: failed.length ? `${errorMessage(error)}，回滚未完成，原件保留在 ${rollbackPath}，请执行工作区修复` : errorMessage(error),
       safetyBackupPath: safety.path,
     }
   }

@@ -57,6 +57,8 @@ export function TopographyControls({ peaks, cardCount, days, needModel, isDark, 
 
   return (
     <>
+      {/* Only the topography controls use this fallback. Keep it off the canvas startup path. */}
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Oswald:wght@200;400;500;600;700&display=swap" />
       {/* Top-center data dashboard + manual index button */}
       {(!needModel && !downloading) && (
       <div style={{

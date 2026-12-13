@@ -101,6 +101,15 @@ export default defineConfig(({ mode }) => {
           },
         },
         {
+          entry: 'electron/embedding/clusterWorker.ts',
+          vite: {
+            plugins: [forceCJS()],
+            build: {
+              lib: { formats: ['cjs'], fileName: () => '[name].cjs' },
+            },
+          },
+        },
+        {
           entry: 'electron/preload.ts',
           vite: {
             plugins: [forceCJS(), cleanElectronEnv()],
@@ -129,7 +138,7 @@ export default defineConfig(({ mode }) => {
             if (id.includes('@blocknote/') || id.includes('@mantine/tiptap/') || id.includes('@tiptap/') || id.includes('prosemirror-')) {
               return 'editor-core'
             }
-            if (id.includes('@react-three/') || id.includes('/three/')) return 'topography'
+            if (id.includes('/three/')) return 'topography'
             if (id.includes('@xyflow/')) return 'canvas'
             if (id.includes('/motion/')) return 'motion'
           },
@@ -161,8 +170,6 @@ export default defineConfig(({ mode }) => {
       ],
       exclude: [
         'three',
-        '@react-three/fiber',
-        '@react-three/drei',
         'onnxruntime-node',
         'sharp',
       ],

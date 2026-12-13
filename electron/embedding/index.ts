@@ -1,11 +1,11 @@
 import { ipcMain, BrowserWindow, app } from 'electron'
 import { join } from 'path'
 import { existsSync, mkdirSync, renameSync, unlinkSync, createWriteStream } from 'fs'
+import { pipeline } from 'node:stream/promises'
+import { isRegisteredWorkspaceRoot } from '../workspacePaths'
+import { MODEL_FILES, present, protectModel } from './modelFiles'
 
-const MODEL_FILENAME = 'model_q4f16.onnx'
-const MODEL_DATA_FILENAME = 'model_q4f16.onnx_data'
-const TOKENIZER_FILENAME = 'tokenizer.json'
-const REQUIRED_MODEL_FILES = [MODEL_FILENAME, MODEL_DATA_FILENAME, TOKENIZER_FILENAME]
+const [MODEL_FILENAME, MODEL_DATA_FILENAME, TOKENIZER_FILENAME] = MODEL_FILES
 
 function getEmbeddingDir(): string {
   return join(app.getPath('userData'), 'embedding')
@@ -13,7 +13,7 @@ function getEmbeddingDir(): string {
 
 function hasDownloadedModel(): boolean {
   const dir = getEmbeddingDir()
-  return REQUIRED_MODEL_FILES.every(filename => existsSync(join(dir, filename)))
+  return MODEL_FILES.every(filename => present(join(dir, filename)))
 }
 
 const MODEL_DOWNLOAD_URLS: Record<string, string> = {
@@ -53,6 +53,11 @@ export function registerEmbeddingIPC(): void {
   ipcMain.handle('embedding:init', async (_event, workspacePath: string) => {
     try {
       currentWorkspacePath = workspacePath
+      if (isRegisteredWorkspaceRoot(workspacePath)) {
+        const protection = protectModel(app.getPath('userData'), workspacePath)
+          .catch(error => console.warn('[embedding] 模型副本检查失败', error))
+        if (!hasDownloadedModel()) await protection
+      }
       const svc = await getService()
       const result = await svc.init(workspacePath, getEmbeddingDir())
       console.log('[embedding] init:', result)
@@ -206,7 +211,7 @@ export function registerEmbeddingIPC(): void {
         const destPath = join(dir, file.filename)
         const tmpPath = destPath + '.tmp'
 
-        if (existsSync(destPath)) {
+        if (present(destPath)) {
           completedWeight += file.weight
           continue
         }
@@ -219,15 +224,15 @@ export function registerEmbeddingIPC(): void {
         const contentLength = Number(response.headers.get('content-length') || '0')
         let downloadedBytes = 0
 
-        const fileStream = createWriteStream(tmpPath)
         const reader = response.body?.getReader()
         if (!reader) throw new Error(`No response body for ${file.filename}`)
 
-        try {
+        async function* chunks() {
+          if (!reader) return
           while (true) {
             const { done, value } = await reader.read()
             if (done) break
-            fileStream.write(value)
+            yield value
             downloadedBytes += value.length
 
             const fileProgress = contentLength > 0 ? downloadedBytes / contentLength : 0
@@ -238,25 +243,27 @@ export function registerEmbeddingIPC(): void {
               currentFile: file.filename,
             })
           }
+        }
+        try {
+          await pipeline(chunks(), createWriteStream(tmpPath), { signal })
         } finally {
-          fileStream.end()
           reader.releaseLock()
         }
-
-        await new Promise<void>((resolve, reject) => {
-          fileStream.on('finish', resolve)
-          fileStream.on('error', reject)
-        })
-
+        if (!downloadedBytes || (contentLength && !response.headers.get('content-encoding') && downloadedBytes !== contentLength)) {
+          throw new Error(`模型文件下载不完整：${file.filename}`)
+        }
         renameSync(tmpPath, destPath)
         completedWeight += file.weight
       }
 
-      const allExist = files.every(f => existsSync(join(dir, f.filename)))
+      const allExist = hasDownloadedModel()
       if (!allExist) {
         throw new Error('Download verification failed: some files missing')
       }
 
+      if (currentWorkspacePath && isRegisteredWorkspaceRoot(currentWorkspacePath)) {
+        await protectModel(app.getPath('userData'), currentWorkspacePath, true)
+      }
       if (service && currentWorkspacePath) {
         try {
           await service.init(currentWorkspacePath, getEmbeddingDir())

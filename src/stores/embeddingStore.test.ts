@@ -188,6 +188,30 @@ describe('embeddingStore.startIndexing', () => {
 })
 
 describe('embeddingStore incremental indexing', () => {
+  it('合并连续删除，忽略无向量的新空卡，不再索引已删除的卡', async () => {
+    vi.useFakeTimers()
+    const cluster = vi.fn().mockResolvedValue({ clusters: [], orphanCards: [], computedAt: 1 })
+    const indexCard = vi.fn()
+    installEmbeddingApi({
+      removeVector: async (id: string) => ({ success: id !== 'blank' }),
+      cluster,
+      indexCard,
+    })
+    try {
+      const store = embeddingStore.getState()
+      store.indexCardDebounced('blank', 200)
+      await store.removeVector('blank')
+      await vi.advanceTimersByTimeAsync(500)
+      expect(cluster).not.toHaveBeenCalled()
+      expect(indexCard).not.toHaveBeenCalled()
+      await Promise.all(['a', 'b', 'c'].map(id => store.removeVector(id)))
+      await vi.advanceTimersByTimeAsync(500)
+      expect(cluster).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('retries queued cards after the model finishes initializing', async () => {
     vi.useFakeTimers()
     let initialized = false

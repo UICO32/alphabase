@@ -55,15 +55,6 @@ describe('computeLayout', () => {
     expect(result.positions['c1']).toEqual({ x: 20, y: 60 })
   })
 
-  it('layout="bento" 分发到 computeBentoLayout', () => {
-    const frame = makeFrameNode()
-    const children = [makeCardNode('c1')]
-    const result = computeLayout(frame, children, 'bento')
-    expect(result.positions['c1']).toEqual(
-      expect.objectContaining({ width: expect.any(Number), height: expect.any(Number) }),
-    )
-  })
-
   it('layout="kanban" 分发到 computeKanbanLayout', () => {
     const frame = makeFrameNode()
     const children = [makeCardNode('c1')]
@@ -80,107 +71,6 @@ describe('computeLayout', () => {
     const children = [makeCardNode('c1')]
     const result = computeLayout(frame, children, undefined as unknown as FrameLayout)
     expect(result.positions['c1']).toEqual({ x: 20, y: 60 })
-  })
-})
-
-// ─── computeBentoLayout（通过 computeLayout 间接测试）───
-
-describe('computeBentoLayout', () => {
-  const frame = makeFrameNode()
-  const PADDING = 16
-  const HEADER_HEIGHT = 8
-  const GAP = 12
-  const fixedCardW = 260
-
-  it('0 张卡片 → 空 positions', () => {
-    const result = computeLayout(frame, [], 'bento')
-    expect(result.positions).toEqual({})
-  })
-
-  it('1 张卡片 → 占满整行', () => {
-    const children = [makeCardNode('c1')]
-    const result = computeLayout(frame, children, 'bento')
-    expect(result.positions['c1']).toEqual({
-      x: PADDING,
-      y: HEADER_HEIGHT + PADDING,
-      width: fixedCardW,
-      height: 160,
-    })
-  })
-
-  it('2 张卡片 → 左右各半', () => {
-    const children = [makeCardNode('c1'), makeCardNode('c2')]
-    const result = computeLayout(frame, children, 'bento')
-    expect(result.positions['c1']).toEqual({
-      x: PADDING,
-      y: HEADER_HEIGHT + PADDING,
-      width: fixedCardW,
-      height: 160,
-    })
-    expect(result.positions['c2']).toEqual({
-      x: PADDING + fixedCardW + GAP,
-      y: HEADER_HEIGHT + PADDING,
-      width: fixedCardW,
-      height: 160,
-    })
-  })
-
-  it('3 张卡片 → 顶部 1 张占满，底部 2 张各半', () => {
-    const children = [makeCardNode('c1'), makeCardNode('c2'), makeCardNode('c3')]
-    const result = computeLayout(frame, children, 'bento')
-    expect(result.positions['c1']).toEqual({
-      x: PADDING,
-      y: HEADER_HEIGHT + PADDING,
-      width: fixedCardW,
-      height: 160,
-    })
-    expect(result.positions['c2']).toEqual({
-      x: PADDING + fixedCardW + GAP,
-      y: HEADER_HEIGHT + PADDING,
-      width: fixedCardW,
-      height: 160,
-    })
-    expect(result.positions['c3']).toEqual({
-      x: PADDING,
-      y: HEADER_HEIGHT + PADDING + 160 + GAP,
-      width: fixedCardW,
-      height: 160,
-    })
-  })
-
-  it('4+ 张卡片 → 2 列网格，最后一行奇数时单张占满', () => {
-    const children = [makeCardNode('c1'), makeCardNode('c2'), makeCardNode('c3'), makeCardNode('c4'), makeCardNode('c5')]
-    const result = computeLayout(frame, children, 'bento')
-    // c1 row 0 col 0
-    expect(result.positions['c1']).toEqual({
-      x: PADDING,
-      y: HEADER_HEIGHT + PADDING,
-      width: fixedCardW,
-      height: 160,
-    })
-    // c4 row 1 col 1
-    expect(result.positions['c4']).toEqual({
-      x: PADDING + fixedCardW + GAP,
-      y: HEADER_HEIGHT + PADDING + 160 + GAP,
-      width: fixedCardW,
-      height: 160,
-    })
-    // c5 最后一行奇数 → 占满整行
-    expect(result.positions['c5']).toEqual({
-      x: PADDING,
-      y: HEADER_HEIGHT + PADDING + 2 * (160 + GAP),
-      width: fixedCardW,
-      height: 160,
-    })
-  })
-
-  it('Frame 尺寸缺失时用默认值 600/400', () => {
-    const frameNoSize = makeFrameNode({ data: { width: undefined as unknown as number, height: undefined as unknown as number, name: 'Test' } })
-    const children = [makeCardNode('c1')]
-    const result = computeLayout(frameNoSize, children, 'bento')
-    expect(result.positions['c1']).toEqual(
-      expect.objectContaining({ width: expect.any(Number), height: expect.any(Number) }),
-    )
   })
 })
 
@@ -319,19 +209,6 @@ describe('saveFrameSnapshot', () => {
 // ─── restoreOrComputePositions ───
 
 describe('restoreOrComputePositions', () => {
-  it('bento → 始终重新计算', () => {
-    const frame = makeFrameNode()
-    const children = [makeCardNode('c1')]
-    const cardDataUpdates = new Map<string, CardNodeData>()
-    cardDataUpdates.set('c1', {
-      cardId: 'c1',
-      color: 'white',
-      layoutSnapshots: { bento: { localX: 999, localY: 999 } },
-    })
-    const result = restoreOrComputePositions(frame, children, 'bento', cardDataUpdates)
-    expect(result.positions['c1']).not.toEqual({ x: 999, y: 999 })
-  })
-
   it('free + 有快照 → 从快照恢复', () => {
     const frame = makeFrameNode()
     const children = [makeCardNode('c1')]
@@ -421,17 +298,6 @@ describe('restoreOrComputePositions', () => {
 // ─── restoreFrameDimensions ───
 
 describe('restoreFrameDimensions', () => {
-  it('bento → 始终返回当前尺寸', () => {
-    const frameData: FrameNodeData = {
-      width: 600,
-      height: 400,
-      name: 'Test',
-      layoutSnapshots: { bento: { width: 800, height: 600, version: 10 } },
-    }
-    const result = restoreFrameDimensions(frameData, 'bento')
-    expect(result).toEqual({ width: 600, height: 400 })
-  })
-
   it('free + 快照版本 >= 当前版本 → 恢复快照尺寸', () => {
     const frameData: FrameNodeData = {
       width: 600,
@@ -510,8 +376,8 @@ describe('updateSingleCardSnapshot', () => {
       cardId: 'c1',
       color: 'white',
     }
-    const result = updateSingleCardSnapshot(cardData, 'bento', 10, 20, 300, 200)
-    expect(result.layoutSnapshots!.bento).toEqual({ localX: 10, localY: 20, width: 300, height: 200 })
+    const result = updateSingleCardSnapshot(cardData, 'kanban', 10, 20, 300, 200)
+    expect(result.layoutSnapshots!.kanban).toEqual({ localX: 10, localY: 20, width: 300, height: 200 })
   })
 
   it('不修改原 cardData', () => {

@@ -302,12 +302,59 @@
   user-select: none;
 }
 
+.text-anno-node {
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+/* 透明外圈位于正文、标签及调宽手柄下方，不参与节点尺寸计算。 */
+.text-anno-node[data-connecting="false"]::before {
+  content: '';
+  position: absolute;
+  inset: -12px;
+  z-index: -1;
+}
+
+.text-anno-node:active {
+  cursor: grabbing;
+}
+
+.text-anno-node:not(.text-anno-node--editing):hover {
+  outline: 1px solid var(--border-subtle, #d4d4d8);
+}
+
+.text-anno-node:not(.text-anno-node--editing)[data-selected="true"] {
+  outline: 1px solid var(--accent-blue, #3b82f6);
+}
+
+.text-anno-node:not(.text-anno-node--editing) .text-anno-resize:hover::after {
+  content: '';
+  position: absolute;
+  inset: 25% 6px;
+  background: var(--accent-blue, #3b82f6);
+  border-radius: 2px;
+}
+
+.text-anno-node[data-connecting="true"] .annotation-textarea {
+  pointer-events: none;
+}
+
+.annotation-textarea[readonly] {
+  cursor: grab;
+  user-select: none;
+}
+
+.annotation-textarea[readonly]:active {
+  cursor: grabbing;
+}
+
 .annotation-textarea {
   display: block;
   box-sizing: border-box;
+  field-sizing: content;
   width: 100%;
   height: auto;
-  min-height: 0;
+  min-height: 1lh;
   padding: 0;
   margin: 0;
   overflow: hidden;
@@ -316,6 +363,9 @@
   outline: 0;
   background: transparent;
   color: inherit;
+  caret-color: currentColor;
+  cursor: text;
+  user-select: text;
   font: inherit;
   line-height: 1.4;
   overflow-wrap: anywhere;
@@ -323,13 +373,10 @@
   white-space: pre-wrap;
 }
 
-.annotation-textarea[readonly] {
-  pointer-events: none;
-  cursor: inherit;
-  user-select: none;
-}
-
-.annotation-textarea::placeholder {
-  color: var(--fg-tertiary, #9ca3af);
-  opacity: 0.7;
+.annotation-textarea--measure {
+  width: 1px;
+  text-align: left !important;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
 }

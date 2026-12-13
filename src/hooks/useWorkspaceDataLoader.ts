@@ -7,11 +7,11 @@ import { useTagStore } from '../stores/tagStore'
 import { useProjectStore } from '../stores/projectStore'
 import { useEvent } from './useEvent'
 import { WorkspaceService } from '../services/WorkspaceService'
+import { getBackupCapabilities } from '../platform/electronCapabilities'
 import { migrateFromLocalStorageIfNeeded } from '../utils/workspace/migrateFromLocalStorage'
 import { WorkspaceSyncEngine } from '../sync/syncEngine'
 import { notifyError } from '../utils/notify'
 import { initElectronFSAdapter, cardFileToGlobalCard } from '../utils/workspace'
-import { exists } from '../utils/workspace/fs'
 import { DEFAULT_BOARD_VIEWPORT, getPersistedBoardViewport, type ConflictDiffItem, type ProjectData } from '../utils/workspace/types'
 import { createFileSystemBackup, startAutoBackup, stopAutoBackup, listFileSystemBackups, restoreFromBackup, getFileSystemBackupSummary, listRestoreResidues } from '../stores/backupStore'
 import { setActiveSyncEngine, discardActiveSyncEngine, getActiveSyncEngine } from '../sync/syncEngineRef'
@@ -19,11 +19,10 @@ import { setupSubscriptions, cleanupSubscriptions } from '../sync/subscriptionMa
 import { beginWorkspaceRun, isCurrentWorkspaceRun } from '../sync/workspaceSwitchController'
 import { embeddingStore } from '../stores/embeddingStore'
 import type { CardColor } from '../types/card'
-import type { ConflictData } from '../components/ui/WorkspaceConflictDialog'
+import type { BackupSummary, ConflictData } from '../components/ui/WorkspaceConflictDialog'
 import { migrateInlineImagesForWorkspace } from '../media/migrateInlineImages'
 import { hasInlineMediaNodes, migrateInlineMediaNodes } from '../media/migrateInlineMediaNodes'
 import { storeImageDataUrlForWorkspace } from '../media/imagePipeline'
-import { preloadCardEditor } from '../components/editor/cardEditorLoader'
 import { getStartupCapabilities } from '../platform/electronCapabilities'
 import { auditWorkspaceEvent, auditWorkspaceHealth } from '../utils/workspace/audit'
 import { isWorkspaceActive } from '../sync/workspaceGuard'
@@ -91,7 +90,7 @@ async function reportRestoreResidue(workspacePath: string): Promise<void> {
     const latestKind = latest.kind === 'rollback' ? '被移走的旧数据暂存目录' : '待安装的暂存目录'
     notifyError(
       `检测到 ${residues.length} 个未完成的备份恢复残留（最近一次 ${when}，${latestKind}）。`
-      + '磁盘数据可能不完整，应用不会自动回滚；请在 设置 → 导入与导出 中选择备份恢复。',
+      + '请在设置的导入与导出页选择「检查并修复工作区」。',
       { duration: 15000 },
     )
   } catch (error) {
@@ -104,12 +103,14 @@ export function useWorkspaceDataLoader() {
   const [dataReady, setDataReady] = useState(false)
   const [conflict, setConflict] = useState<ConflictData | null>(null)
   const [pendingWorkspacePath, setPendingWorkspacePath] = useState<string | null>(null)
-  const [hasBackup, setHasBackup] = useState(false)
+  const [workspacePathState, setWorkspacePath] = useState<string | null>(() => localStorage.getItem(LAST_WORKSPACE_KEY))
   const [latestBackupSummary, setLatestBackupSummary] = useState<ConflictData['latestBackup']>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const backupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const cancelIdleRef = useRef<(() => void) | null>(null)
+  // 修复成功后按当前磁盘重建记录：此时用户已经明确选了处理方式，不能再弹回冲突。
+  const skipValidationOnceRef = useRef(false)
   // 切换目标路径：由 workspace-changed → reinit-workspace 显式传递。
   // 不能只依赖 localStorage——在途的旧加载收尾时会把 localStorage 写回旧路径。
   const nextWorkspacePathRef = useRef<string | null>(null)
@@ -132,21 +133,10 @@ export function useWorkspaceDataLoader() {
     discardActiveSyncEngine()
   }, [])
 
-  const retry = useCallback(() => {
-    cancelDeferredWork()
-    abortActiveWorkspace()
-    // 立即作废在途加载：新加载要等 effect 重跑才开始，期间旧流程不得继续写 store。
-    beginWorkspaceRun()
-    setLoadError(null)
-    setDataReady(false)
-    setConflict(null)
-    setPendingWorkspacePath(null)
-    setInitKey(key => key + 1)
-  }, [cancelDeferredWork, abortActiveWorkspace])
-
   const loadWorkspaceData = useCallback(async (workspacePath: string, skipValidation: boolean = false) => {
     cancelDeferredWork()
     setLoadError(null)
+    setWorkspacePath(workspacePath)
     // 每次加载都是新运行；更新的切换会让本次运行过期，过期后不得再写 store 或建立订阅。
     const run = beginWorkspaceRun()
     __t.start = 0; __t.steps = []
@@ -178,11 +168,13 @@ export function useWorkspaceDataLoader() {
       return
     }
     await auditWorkspaceHealth(workspacePath, 'loadWorkspaceData-after-sync-init')
-    const [manifest, cardFiles, metadata, projectFiles] = await Promise.all([
+    const [manifest, cardFiles, metadata, projectFiles, boardSnapshots, trashItems] = await Promise.all([
       service.loadManifest(),
       service.loadAllCards(),
       service.loadMetadata(),
       service.loadAllProjects(),
+      service.loadAllBoards(),
+      service.loadAllTrash(),
     ])
     if (!isCurrentWorkspaceRun(run)) {
       abandonIfStale()
@@ -198,27 +190,16 @@ export function useWorkspaceDataLoader() {
       abandonIfStale()
       return
     }
-    setActiveSyncEngine(syncEngine)
     stepTime('data-loaded')
     emitStartupProgress('处理卡片...', 1, 4)
 
     const globalCards: Record<string, ReturnType<typeof cardFileToGlobalCard>> = {}
-    let corruptCardCount = 0
     for (const cf of cardFiles) {
-      // cardFileToGlobalCard 对损坏的卡片可能抛异常（例如 content 非法 JSON 被 extractTitleFromContent 间接消费）。
-      // 跳过坏卡而非让整个 loadWorkspaceData 走 catch 分支降级为 demo 卡片——否则用户会看到空白工作区。
-      try {
-        globalCards[cf.id] = cardFileToGlobalCard(cf)
-      } catch (err) {
-        corruptCardCount++
-        console.error('[workspace] 跳过损坏卡片', cf.id, err)
-      }
+      globalCards[cf.id] = cardFileToGlobalCard(cf)
     }
-    if (corruptCardCount > 0) {
-      notifyError(
-        `${corruptCardCount} 张卡片读取失败已跳过，可用「从备份恢复」找回`,
-        { duration: 8000 }
-      )
+    const missingBoards = manifest.boards.filter(board => !boardSnapshots.has(board.id)).map(board => board.id)
+    if (missingBoards.length && (!metadata || skipValidation)) {
+      throw new Error(`画板文件缺失：${missingBoards.slice(0, 3).join('、')}。请先修复工作区，避免写入空画板。`)
     }
 
     // Load cards into store first (without previewHTML generation — deferred to render)
@@ -231,19 +212,13 @@ export function useWorkspaceDataLoader() {
     }
     useProjectStore.getState().loadProjects(projectsMap)
 
-    // Load cards + board snapshots in parallel — cards go to store, boards to boardData
-    const [boardSnapshots] = await Promise.all([
-      service.loadAllBoards(),
-      useCardStore.getState().reloadFromDB(globalCards),
-    ])
+    await useCardStore.getState().reloadFromDB(globalCards)
     stepTime('cards+boards-loaded')
     if (!isCurrentWorkspaceRun(run)) {
       abandonIfStale()
       return
     }
 
-    // 订阅在 reloadFromDB 之后设置
-    setupSubscriptions(syncEngine)
     // 加载标签库（非关键路径，失败不影响主流程）
     useTagStore.getState().loadState().catch(() => {})
 
@@ -270,76 +245,20 @@ export function useWorkspaceDataLoader() {
     // Validation — skip if requested, or defer if no metadata
     if (!skipValidation && metadata) {
       const cardCountMismatch = metadata.cardCount !== cardFiles.length
+      // 以 manifest 的可见画板数为准：磁盘上残留的孤立画板文件不算“丢数据”，
+      // 否则删除画板后重载会误判成冲突，修复流程还会把它当成找回的画板。
       const boardCountMismatch = metadata.boardCount !== manifest.boards.length
 
-      // Check for missing board files in parallel
-      const missingBoards: string[] = []
-      if (!boardCountMismatch) {
-        const existsResults = await Promise.all(
-          manifest.boards.map(async (board) => {
-            const boardPath = `${workspacePath}/boards/${board.id}.json`
-            const fileExists = await exists(boardPath)
-            return { id: board.id, exists: fileExists }
-          })
-        )
-        for (const { id, exists: fileExists } of existsResults) {
-          if (!fileExists) missingBoards.push(id)
-        }
-      }
       if (!isCurrentWorkspaceRun(run)) {
         abandonIfStale()
         return
       }
 
       if (missingBoards.length > 0 || cardCountMismatch || boardCountMismatch) {
-        const diffItems: ConflictDiffItem[] = []
-
-        for (const id of missingBoards) {
-          const board = manifest.boards.find(b => b.id === id)
-          diffItems.push({
-            id,
-            title: board?.name || id,
-            type: 'board',
-            diffType: 'missing',
-            updatedAt: board?.updatedAt,
-          })
-        }
-
-        if (cardCountMismatch) {
-          if (cardFiles.length > metadata.cardCount) {
-            const extraCount = cardFiles.length - metadata.cardCount
-            const sortedByTime = [...cardFiles].sort((a, b) =>
-              (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt)
-            )
-            for (let i = 0; i < Math.min(extraCount, sortedByTime.length); i++) {
-              const c = sortedByTime[i]
-              diffItems.push({
-                id: c.id,
-                title: c.title || c.id,
-                type: 'card',
-                diffType: 'extra',
-                updatedAt: c.updatedAt ?? c.createdAt,
-              })
-            }
-          } else {
-            const missingCount = metadata.cardCount - cardFiles.length
-            diffItems.push({
-              id: '__missing_cards',
-              title: `${missingCount} 张卡片`,
-              type: 'card',
-              diffType: 'missing',
-            })
-          }
-        }
-
-        if (boardCountMismatch && manifest.boards.length < metadata.boardCount) {
-          diffItems.push({
-            id: '__missing_boards',
-            title: `${metadata.boardCount - manifest.boards.length} 个画板`,
-            type: 'board',
-            diffType: 'missing',
-          })
-        }
+        // 历史元数据只有数量，无法根据更新时间推断哪些卡片是新增的。
+        const diffItems: ConflictDiffItem[] = missingBoards.map(id => ({
+          id, title: id, type: 'board', diffType: 'missing',
+        }))
 
         auditWorkspaceEvent({
           level: 'warn',
@@ -360,47 +279,50 @@ export function useWorkspaceDataLoader() {
           actualCards: cardFiles.length,
           expectedBoards: metadata.boardCount,
           actualBoards: manifest.boards.length,
+          metadataTime: metadata.lastModified,
           diffItems,
         })
         setPendingWorkspacePath(workspacePath)
-        listFileSystemBackups(workspacePath)
-          .then(async (backups) => {
-            setHasBackup(backups.length > 0)
-            const newest = backups[0]
-            if (!newest) {
-              setLatestBackupSummary(null)
-              return
-            }
-            setLatestBackupSummary(await getFileSystemBackupSummary(newest.timestamp, workspacePath))
-          })
-          .catch(() => {
-            setHasBackup(false)
-            setLatestBackupSummary(null)
-          })
+        setLatestBackupSummary(undefined)
+        // 桌面端列表已经校验过备份并带有计数，避免为读取摘要再次扫描整库。
+        const latest = async () => {
+          const api = getBackupCapabilities()
+          if (api.ok) return (await api.value.listRecent(workspacePath))[0] ?? null
+          const [newest] = await listFileSystemBackups(workspacePath)
+          return newest ? getFileSystemBackupSummary(newest.timestamp, workspacePath) : null
+        }
+        void latest().catch(() => null).then(summary => {
+          if (isCurrentWorkspaceRun(run)) setLatestBackupSummary(summary)
+        })
+        syncEngine.discard()
         setDataReady(true)
         notifyDataReady()
         return
       }
     }
 
+    // 冲突确认前保持只读，防止加载过程把不完整的快照写回磁盘。
+    setActiveSyncEngine(syncEngine)
+    setupSubscriptions(syncEngine)
     emitStartupProgress('加载回收站...', 3, 4)
 
     migrateFromLocalStorageIfNeeded()
 
     try {
-      const trashItems = await service.loadAllTrash()
-      const validItems = trashItems.filter(item => item.expiresAt > Date.now()).map(item => ({
+      // 恢复后若旧 trash 文件未成功删除，不能在下次打开时重新删除有效卡片。
+      const manifestBoardIds = new Set(manifest.boards.map(board => board.id))
+      const validItems = trashItems.filter(item => item.expiresAt > Date.now()
+        && (item.kind !== 'board' || !manifestBoardIds.has(item.cardId))
+        && (!globalCards[item.cardId] || globalCards[item.cardId].deletedAt)).map(item => ({
         ...item,
         color: (item.color as CardColor) || 'white',
       }))
       useTrashStore.setState({ items: validItems })
 
       const cardStore = useCardStore.getState()
-      for (const item of validItems) {
+      const cardItems = validItems.filter(item => item.kind !== 'board')
+      for (const item of cardItems) {
         const card = cardStore.cards[item.cardId]
-        if (card && !card.deletedAt) {
-          useCardStore.getState().softDeleteCard(item.cardId)
-        }
         if (!card) {
           useCardStore.getState().addCard({
             id: item.cardId,
@@ -414,7 +336,7 @@ export function useWorkspaceDataLoader() {
       }
 
       for (const card of Object.values(cardStore.cards)) {
-        if (card.deletedAt && !validItems.some(t => t.cardId === card.id)) {
+        if (card.deletedAt && !cardItems.some(t => t.cardId === card.id)) {
           useTrashStore.getState().addItem({
             id: `trash-${card.id}`,
             cardId: card.id,
@@ -441,16 +363,13 @@ export function useWorkspaceDataLoader() {
 
     emitStartupProgress('启动完成', 4, 4)
 
-    // Non-critical: clean expired trash + save metadata — run in parallel, don't block UI
-    Promise.all([
-      service.cleanExpiredTrash().catch(() => {}),
-      service.saveMetadata({
-        version: 1,
-        cardCount: cardFiles.length,
-        boardCount: manifest.boards.length,
-        lastModified: Date.now(),
-      }).catch(() => {}),
-    ])
+    void service.cleanExpiredTrash().catch(() => {})
+    syncEngine.scheduleWriteMetadata({
+      version: 1,
+      cardCount: cardFiles.length,
+      boardCount: manifest.boards.length,
+      lastModified: Date.now(),
+    })
 
     // Delay backup + autoBackup 5s to avoid competing with startup.
     // 5 秒内可能已经切换工作区：执行前确认归属，避免给旧目录备份、或顶掉新工作区的自动备份。
@@ -487,9 +406,7 @@ export function useWorkspaceDataLoader() {
     setDataReady(true)
     notifyDataReady()
     await auditWorkspaceHealth(workspacePath, 'loadWorkspaceData-ready')
-    // Preview generation — defer first batch to next frame so React commits
-    // canvas mount first, but previews still land before the first paint.
-    requestAnimationFrame(() => useCardStore.getState().schedulePreviewHTMLGeneration())
+    // 画布和卡片库按可见范围读取缓存。全库预生成会反复替换 cards，触发排序和同步扫描。
     cancelIdleRef.current = scheduleIdleTask(async () => {
       cancelIdleRef.current = null
       if (!isWorkspaceActive(workspacePath)) return
@@ -541,8 +458,9 @@ export function useWorkspaceDataLoader() {
     }
   }, [cancelDeferredWork])
 
-  const handleConflictChoice = useCallback(async (choice: 'backup' | 'continue' | 'cancel') => {
-    const workspacePath = pendingWorkspacePath
+  const handleConflictChoice = useCallback(async (choice: 'backup' | 'continue' | 'cancel', snapshot?: BackupSummary) => {
+    // 加载失败时没有待确认的冲突，当前工作区就是出错的那一个。
+    const workspacePath = pendingWorkspacePath ?? workspacePathState
     setConflict(null)
     setPendingWorkspacePath(null)
 
@@ -572,19 +490,19 @@ export function useWorkspaceDataLoader() {
     setDataReady(false)
 
     if (choice === 'backup') {
-      const backups = await listFileSystemBackups(workspacePath)
-      if (backups.length > 0) {
-        const latestBackup = backups[0] // sorted newest-first by listFileSystemBackups
-        const result = await restoreFromBackup(latestBackup.timestamp, workspacePath)
-        if (!result.success) {
-          setLoadError(`恢复备份失败：${result.error || '未知错误'}。磁盘数据没有被修改。`)
-          notifyDataReady()
-          return
-        }
-        await auditWorkspaceHealth(workspacePath, 'conflict-choice-backup-restored', { timestamp: latestBackup.timestamp })
+      const latestBackup = snapshot ?? latestBackupSummary
+      if (!latestBackup) {
+        setLoadError('备份已不可用，请重新检查工作区。')
+        return
       }
+      const result = await restoreFromBackup(latestBackup.timestamp, workspacePath)
+      if (!result.success) {
+        setLoadError(`恢复备份失败：${result.error || '未知错误'}。请检查恢复提示或执行工作区修复。`)
+        notifyDataReady()
+        return
+      }
+      await auditWorkspaceHealth(workspacePath, 'conflict-choice-backup-restored', { timestamp: latestBackup.timestamp })
     }
-
     try {
       await loadWorkspaceData(workspacePath, true)
     } catch (error) {
@@ -593,11 +511,13 @@ export function useWorkspaceDataLoader() {
       setLoadError(describeLoadError(error))
       notifyDataReady()
     }
-  }, [pendingWorkspacePath, loadWorkspaceData, abortActiveWorkspace])
+  }, [pendingWorkspacePath, workspacePathState, loadWorkspaceData, abortActiveWorkspace, latestBackupSummary])
 
   useEvent('reinit-workspace', (detail) => {
     // 让在途加载立即过期，避免旧流程在 effect 重跑前继续写 store。
     nextWorkspacePathRef.current = detail?.path ?? null
+    skipValidationOnceRef.current = detail?.skipValidation ?? false
+    setWorkspacePath(detail?.path ?? null)
     beginWorkspaceRun()
     cancelDeferredWork()
     setInitKey(k => k + 1)
@@ -610,13 +530,13 @@ export function useWorkspaceDataLoader() {
 
   useEffect(() => {
     let cancelled = false
-    let preloadTimer: ReturnType<typeof setTimeout> | null = null
 
     ;(async () => {
       try {
         const workspacePath = nextWorkspacePathRef.current ?? localStorage.getItem(LAST_WORKSPACE_KEY)
 
 if (!workspacePath) {
+	          setWorkspacePath(null)
 	          emitStartupProgress('初始化工作区...', 0, 4)
 	          await initElectronFSAdapter()
 	          emitStartupProgress('加载卡片数据...', 1, 4)
@@ -645,13 +565,10 @@ if (!workspacePath) {
 
         await initElectronFSAdapter()
 
-        // 预加载编辑器 chunk，不等 dataReady
-        preloadTimer = setTimeout(() => {
-          preloadCardEditor()
-        }, 2000)
-
         if (!cancelled) {
-          await loadWorkspaceData(workspacePath)
+          const skipValidation = skipValidationOnceRef.current
+          skipValidationOnceRef.current = false
+          await loadWorkspaceData(workspacePath, skipValidation)
         }
       } catch (err) {
         abortActiveWorkspace()
@@ -668,9 +585,37 @@ if (!workspacePath) {
       cancelled = true
       cancelDeferredWork()
       stopAutoBackup()
-      if (preloadTimer) clearTimeout(preloadTimer)
     }
   }, [initKey, loadWorkspaceData, cancelDeferredWork, abortActiveWorkspace])
 
-  return { dataReady, conflict, hasBackup, latestBackupSummary, handleConflictChoice, loadError, retry }
+  const repair = async () => {
+    const path = pendingWorkspacePath ?? nextWorkspacePathRef.current ?? workspacePathState ?? localStorage.getItem(LAST_WORKSPACE_KEY)
+    const api = getBackupCapabilities()
+    if (!path || !api.ok || !api.value.repair) {
+      notifyError('修复功能仅在桌面客户端可用，请选择其他工作区。')
+      return
+    }
+    cancelDeferredWork()
+    abortActiveWorkspace()
+    setConflict(null)
+    setPendingWorkspacePath(null)
+    setDataReady(false)
+    setLoadError(null)
+    try {
+      const result = await api.value.repair(path)
+      if (!result.success) throw new Error(result.error || '未能修复工作区')
+    } catch (error) {
+      setLoadError(`修复未完成：${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
+    try {
+      // 用户已确认修复，按当前文件重建记录，不再用旧记录判定冲突。
+      await loadWorkspaceData(path, true)
+    } catch (error) {
+      setLoadError(describeLoadError(error))
+      notifyDataReady()
+    }
+  }
+
+  return { dataReady, conflict, latestBackupSummary, workspacePath: workspacePathState, handleConflictChoice, loadError, repair }
 }

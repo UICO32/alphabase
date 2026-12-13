@@ -5,12 +5,16 @@ export interface TrashItem {
   id: string
   cardId: string
   title: string
+  /** 卡片或整块画板；画板条目用 cardId 存画板 id，快照文件保留到彻底删除。 */
+  kind?: 'card' | 'board'
   deletedAt: number
   expiresAt: number
   content: string
   color: CardColor
   variant?: string
   createdAt: number
+  updatedAt?: number
+  isProject?: boolean
   enforceInitialHeading?: boolean
   fixedHeight?: boolean
   collapsed?: boolean
@@ -22,6 +26,7 @@ interface TrashStore {
   items: TrashItem[]
   addItem: (item: Omit<TrashItem, 'deletedAt' | 'expiresAt'>) => void
   removeItem: (cardId: string) => void
+  removeItems: (cardIds: ReadonlySet<string>) => void
   restoreItem: (cardId: string) => TrashItem | undefined
   clearExpired: () => void
 }
@@ -39,9 +44,11 @@ export const useTrashStore = create<TrashStore>()((set, get) => ({
     set((state) => ({ items: [...state.items, trashItem] }))
   },
 
-  removeItem: (cardId) =>
+  removeItem: (cardId) => get().removeItems(new Set([cardId])),
+
+  removeItems: (cardIds) =>
     set((state) => ({
-      items: state.items.filter((i) => i.cardId !== cardId),
+      items: state.items.filter((i) => !cardIds.has(i.cardId)),
     })),
 
   restoreItem: (cardId) => {

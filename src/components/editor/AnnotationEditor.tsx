@@ -15,7 +15,7 @@ import {
 import type { AnnotationAlign } from '../../types/card'
 
 export interface AnnotationEditorHandle {
-  focus: () => void
+  measureWidth: () => number
   blur: () => void
 }
 
@@ -23,6 +23,7 @@ export interface AnnotationEditorProps {
   content: string
   onChange: (content: string) => void
   onFocus?: () => void
+  onFinish?: () => void
   onBlur?: (finalContent: string) => void
   align: AnnotationAlign
   editable?: boolean
@@ -35,7 +36,7 @@ export interface AnnotationEditorProps {
  */
 export const AnnotationEditor = forwardRef<AnnotationEditorHandle, AnnotationEditorProps>(
   function AnnotationEditor(
-    { content, onChange, onFocus, onBlur, align, editable = true },
+    { content, onChange, onFocus, onFinish, onBlur, align, editable = true },
     ref,
   ) {
     const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -45,13 +46,6 @@ export const AnnotationEditor = forwardRef<AnnotationEditorHandle, AnnotationEdi
     const pendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const onChangeRef = useRef(onChange)
     onChangeRef.current = onChange
-
-    const resizeToContent = useCallback(() => {
-      const textarea = textareaRef.current
-      if (!textarea) return
-      textarea.style.height = '0px'
-      textarea.style.height = `${textarea.scrollHeight}px`
-    }, [])
 
     const flushPending = useCallback(() => {
       if (pendingTimerRef.current !== null) {
@@ -66,35 +60,32 @@ export const AnnotationEditor = forwardRef<AnnotationEditorHandle, AnnotationEdi
       return finalContent
     }, [])
 
-    const focusAtEnd = useCallback(() => {
-      const textarea = textareaRef.current
-      if (!textarea) return
-      textarea.focus({ preventScroll: true })
-      const end = textarea.value.length
-      textarea.setSelectionRange(end, end)
-    }, [])
-
     useImperativeHandle(ref, () => ({
-      focus: focusAtEnd,
+      measureWidth: () => {
+        const textarea = textareaRef.current
+        if (!textarea) return 0
+        // 按实际字体测量最长硬换行，scrollWidth 不受画布缩放影响。
+        textarea.classList.add('annotation-textarea--measure')
+        const width = textarea.scrollWidth
+        textarea.classList.remove('annotation-textarea--measure')
+        return width
+      },
       blur: () => {
         const textarea = textareaRef.current
         if (textarea && document.activeElement === textarea) {
           textarea.blur()
           return
         }
-        // A newly mounted annotation can be clicked away before the focus
-        // frame runs. Commit explicitly so an empty node is still removed.
         onBlur?.(flushPending())
       },
-    }), [flushPending, focusAtEnd, onBlur])
+    }), [flushPending, onBlur])
 
-    useLayoutEffect(resizeToContent, [resizeToContent, value])
-
-    useEffect(() => {
-      if (!editable) return
-      const frameId = requestAnimationFrame(focusAtEnd)
-      return () => cancelAnimationFrame(frameId)
-    }, [editable, focusAtEnd])
+    useLayoutEffect(() => {
+      const textarea = textareaRef.current
+      if (!editable || !textarea || document.activeElement === textarea) return
+      textarea.focus({ preventScroll: true })
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+    }, [editable])
 
     useEffect(() => {
       const textarea = textareaRef.current
@@ -128,25 +119,44 @@ export const AnnotationEditor = forwardRef<AnnotationEditorHandle, AnnotationEdi
       onBlur?.(flushPending())
     }, [flushPending, onBlur])
 
+    const handleClick = (event: React.MouseEvent<HTMLTextAreaElement>) => {
+      event.stopPropagation()
+      if (editable) return
+      // React Flow 超过拖动阈值会消费 click。只在真正单击后交出焦点。
+      const area = event.currentTarget
+      const hit = area.ownerDocument.caretPositionFromPoint?.(event.clientX, event.clientY)
+      const offset = hit?.offsetNode === area ? hit.offset : area.value.length
+      area.focus({ preventScroll: true })
+      area.setSelectionRange(offset, offset)
+    }
+
     const handleKeyDown = useCallback((event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      // 保留浏览器的文本撤销、选字和输入法处理，避免触发画布级快捷键。
+      event.stopPropagation()
       if (event.nativeEvent.isComposing) return
       if (event.key !== 'Escape' && !(event.key === 'Enter' && (event.metaKey || event.ctrlKey))) return
       event.preventDefault()
       event.currentTarget.blur()
-    }, [])
+      onFinish?.()
+    }, [onFinish])
 
     return (
       <textarea
         ref={textareaRef}
-        className="annotation-textarea nodrag nowheel"
+        className={editable ? 'annotation-textarea nodrag nopan nowheel' : 'annotation-textarea'}
         value={value}
         readOnly={!editable}
         rows={1}
-        placeholder={editable ? '输入文本' : undefined}
+        tabIndex={editable ? 0 : -1}
         spellCheck
         aria-label="文本注释"
         onChange={handleChange}
         onFocus={onFocus}
+        onMouseDownCapture={event => {
+          if (!editable && event.button === 0) event.preventDefault()
+        }}
+        onClick={handleClick}
+        onDoubleClick={event => event.stopPropagation()}
         onBlur={handleBlur}
         onKeyDown={handleKeyDown}
         style={{

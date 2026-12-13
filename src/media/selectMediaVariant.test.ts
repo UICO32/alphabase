@@ -18,4 +18,27 @@ describe('selectMediaVariant', () => {
     expect(selectMediaVariant('original', variants, 3000)).toBe('original')
     expect(selectMediaVariant('original', [], 300)).toBe('original')
   })
+
+  it('keeps the current tier inside the hysteresis band', () => {
+    // 当前 w1024：目标宽度在 614–1024 之间保持不动
+    expect(selectMediaVariant('original', variants, 900, 'w1024')).toBe('w1024')
+    expect(selectMediaVariant('original', variants, 700, 'w1024')).toBe('w1024')
+    expect(selectMediaVariant('original', variants, 1024, 'w1024')).toBe('w1024')
+  })
+
+  it('upgrades only after passing the current tier width', () => {
+    expect(selectMediaVariant('original', variants, 1100, 'w1024')).toBe('w2048')
+    expect(selectMediaVariant('original', variants, 2048, 'w1024')).toBe('w2048')
+  })
+
+  it('downgrades only after falling below 60% of the current tier', () => {
+    // 1024 × 0.6 = 614.4，低于它才重新按覆盖宽度选
+    expect(selectMediaVariant('original', variants, 500, 'w1024')).toBe('w512')
+    expect(selectMediaVariant('original', variants, 615, 'w1024')).toBe('w1024')
+  })
+
+  it('ignores a current url that is no longer a variant', () => {
+    expect(selectMediaVariant('original', variants, 900, 'original')).toBe('w1024')
+    expect(selectMediaVariant('original', variants, 900, 'w999')).toBe('w1024')
+  })
 })

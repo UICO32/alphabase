@@ -1,10 +1,10 @@
-import { mkdir, exists, readdir, writeFile, readFile, deleteFile, rmdir, readJSON } from '../utils/workspace/fs'
+import { toast } from 'sonner'
+import { exists, readdir, deleteFile, readJSON } from '../utils/workspace/fs'
 import type { TrashFile } from '../utils/workspace/types'
 import { auditWorkspaceEvent, auditWorkspaceHealth } from '../utils/workspace/audit'
 import { getBackupCapabilities } from '../platform/electronCapabilities'
 import { flushActiveSyncEngine } from '../sync/syncEngineRef'
 
-const MAX_FILE_BACKUPS = 10
 const AUTO_BACKUP_INTERVAL_MS = 30 * 60 * 1000 // 30 minutes
 
 export function getBackupBasePath(workspacePath: string): string {
@@ -13,27 +13,10 @@ export function getBackupBasePath(workspacePath: string): string {
   return `${workspacePath.replace(/\\/g, '/')}/.backups`
 }
 
-export async function copyDir(srcDir: string, destDir: string): Promise<void> {
-  if (!(await exists(srcDir))) return
-  await mkdir(destDir)
-  const files = await readdir(srcDir)
-  for (const file of files) {
-    if (!file.endsWith('.json')) continue
-    const content = await readFile(`${srcDir}/${file}`)
-    await writeFile(`${destDir}/${file}`, content)
-  }
-}
-
-async function removeDir(dirPath: string): Promise<void> {
-  if (!(await exists(dirPath))) return
-  const files = await readdir(dirPath)
-  for (const f of files) await deleteFile(`${dirPath}/${f}`)
-  await rmdir(dirPath).catch(() => {})
-}
-
 export async function createFileSystemBackup(workspacePath: string): Promise<string | null> {
   try {
     await auditWorkspaceHealth(workspacePath, 'backup-create-before')
+    await flushActiveSyncEngine(true)
     const capabilities = getBackupCapabilities()
     if (capabilities.ok) {
       const result = await capabilities.value.createAutomatic(workspacePath)
@@ -48,38 +31,12 @@ export async function createFileSystemBackup(workspacePath: string): Promise<str
     }
     if (capabilities.reason === 'ipc-error') throw capabilities.error
 
-    const timestamp = Date.now().toString()
-    const backupBase = getBackupBasePath(workspacePath)
-    const backupDir = `${backupBase}/${timestamp}`
-
-    await mkdir(backupDir)
-
-    await copyDir(`${workspacePath}/cards`, `${backupDir}/cards`)
-    await copyDir(`${workspacePath}/boards`, `${backupDir}/boards`)
-    await copyDir(`${workspacePath}/trash`, `${backupDir}/trash`)
-
-    // Prune old backups
-    const allBackups = (await readdir(backupBase))
-      .filter(name => /^\d+$/.test(name))
-      .sort()
-
-    while (allBackups.length > MAX_FILE_BACKUPS) {
-      const old = allBackups.shift()!
-      const oldDir = `${backupBase}/${old}`
-      await removeDir(`${oldDir}/cards`)
-      await removeDir(`${oldDir}/boards`)
-      await removeDir(`${oldDir}/trash`)
-      await rmdir(oldDir).catch(() => {})
-    }
-
-    await auditWorkspaceHealth(workspacePath, 'backup-create-after', { backupDir })
-    auditWorkspaceEvent({
-      action: 'backup-create-success',
-      workspacePath,
-      path: backupDir,
-    })
-    return backupDir
+    // 旧的逐目录复制遗漏媒体并可能清理原有完整备份，缺少桌面服务时禁止降级写入。
+    throw new Error('完整备份服务不可用，请重启桌面客户端')
   } catch (err) {
+    if (typeof window !== 'undefined' && window.electronAPI?.backup) {
+      toast.error(`自动备份失败，请检查磁盘空间或使用工作区修复。${String(err)}`, { id: 'workspace-backup-failure' })
+    }
     auditWorkspaceEvent({
       level: 'error',
       action: 'backup-create-failed',
@@ -163,7 +120,7 @@ export async function restoreFromBackup(
     await auditWorkspaceHealth(workspacePath, 'backup-restore-before', { timestamp })
     const capabilities = getBackupCapabilities()
     if (capabilities.ok) {
-      await flushActiveSyncEngine()
+      await flushActiveSyncEngine(true)
       const result = await capabilities.value.restoreRecent(workspacePath, timestamp)
       if (!result.success) return { success: false, error: result.error || `Restore failed during ${result.stage || 'unknown stage'}` }
       await auditWorkspaceHealth(workspacePath, 'backup-restore-after', {
@@ -196,47 +153,7 @@ export async function restoreFromBackup(
       return { success: false, error: `Backup not found: ${timestamp}` }
     }
 
-    // Safety: create a backup of current state before overwriting
-    await createFileSystemBackup(workspacePath)
-
-    // Restore each subdirectory: cards, boards, trash
-    const subdirs = ['cards', 'boards', 'trash']
-    for (const subdir of subdirs) {
-      const srcDir = `${backupDir}/${subdir}`
-      const destDir = `${workspacePath}/${subdir}`
-
-      if (!(await exists(srcDir))) continue
-
-      // Clear destination directory (remove all .json files)
-      if (await exists(destDir)) {
-        const existingFiles = await readdir(destDir)
-        for (const file of existingFiles) {
-          if (file.endsWith('.json')) {
-            auditWorkspaceEvent({
-              action: 'backup-restore-delete-existing-file',
-              workspacePath,
-              path: `${destDir}/${file}`,
-              details: { timestamp, subdir },
-            })
-            await deleteFile(`${destDir}/${file}`)
-          }
-        }
-      } else {
-        await mkdir(destDir)
-      }
-
-      // Copy backup files to destination
-      await copyDir(srcDir, destDir)
-    }
-
-    await auditWorkspaceHealth(workspacePath, 'backup-restore-after', { timestamp, backupDir })
-    auditWorkspaceEvent({
-      action: 'backup-restore-success',
-      workspacePath,
-      path: backupDir,
-      details: { timestamp },
-    })
-    return { success: true }
+    return { success: false, error: '恢复服务不可用，已保留原工作区，请重启桌面客户端' }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     auditWorkspaceEvent({

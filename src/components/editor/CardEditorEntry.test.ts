@@ -7,11 +7,12 @@ const here = dirname(fileURLToPath(import.meta.url))
 const source = readFileSync(resolve(here, 'CardEditorEntry.tsx'), 'utf8')
 
 describe('CardEditorEntry wiring', () => {
-  it('keeps the real preview visible until the shared lazy editor is ready', () => {
-    expect(source).toContain("import { LazyCardBlockNoteEditor } from './cardEditorLoader'")
+  it('keeps the real preview visible until the panel editor is ready, and mounts canvas editing immediately', () => {
+    expect(source).toContain('<CardBlockNoteEditor')
+    expect(source).toContain("inline ? 'interactive'")
     expect(source).toContain('data-editor-entry-phase={effectivePhase}')
     expect(source).toContain('card-preview-native')
-    expect(source).toContain('onReady={handleReady}')
+    expect(source).toContain('onReady={inline ? undefined : handleReady}')
   })
 
   it('uses an animation frame for an atomic preview-to-editor swap', () => {

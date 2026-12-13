@@ -3,6 +3,7 @@ import { useCallback } from 'react'
 import { renderBlocksToHTML } from '../converters/renderBlocks'
 import { flushActiveSyncEngine } from '../sync/syncEngineRef'
 import { useEditorHistoryStore } from './editorHistoryStore'
+import { useViewStore } from './viewStore'
 import { embeddingStore } from './embeddingStore'
 import type { CardColor } from '../types/card'
 
@@ -26,6 +27,30 @@ import type { CardColor } from '../types/card'
  */
 const previewHTMLCache = new Map<string, string>()
 const PREVIEW_HTML_CACHE_LIMIT = 300
+
+/**
+ * 每张卡片最近一次生成的预览 HTML。
+ *
+ * 用途：卡片正在编辑时（画布上显示的是编辑器），没必要在每次落盘提交后把所有正文
+ * 重新转成 HTML——4000 段正文的卡片单次 renderBlocksToHTML ≈ 50ms，调用方
+ * DOMPurify 再花 ≈ 80ms，都会压在提交那一帧上。这里返回上一次的预览，
+ * 退出编辑后下一次读取自然重算，预览最多滞后一个编辑会话。
+ */
+const lastPreviewByCard = new Map<string, string>()
+const LAST_PREVIEW_CARD_LIMIT = 100
+
+function rememberCardPreview(cardId: string, html: string) {
+  lastPreviewByCard.delete(cardId)
+  lastPreviewByCard.set(cardId, html)
+  if (lastPreviewByCard.size > LAST_PREVIEW_CARD_LIMIT) {
+    const oldest = lastPreviewByCard.keys().next().value
+    if (oldest !== undefined) lastPreviewByCard.delete(oldest)
+  }
+}
+
+function forgetCardPreview(cardId: string) {
+  lastPreviewByCard.delete(cardId)
+}
 
 function cachePreviewHTML(content: string, html: string) {
   previewHTMLCache.set(content, html)
@@ -87,6 +112,7 @@ interface CardStore {
   addCard: (card: GlobalCard) => void
   updateCard: (id: string, props: Partial<GlobalCard>) => void
   deleteCard: (id: string) => void
+  deleteCards: (ids: ReadonlySet<string>) => void
   softDeleteCard: (id: string) => void
   restoreCard: (id: string) => void
   importCards: (cards: Record<string, GlobalCard>) => void
@@ -127,22 +153,28 @@ export const useCardStore = create<CardStore>()(
       }
     },
 
-    deleteCard: (id) => {
-      set((state) => {
-        const next = { ...state.cards }
-        delete next[id]
-        return { cards: next }
-      })
-      // Clear the vector immediately so 3D clustering drops the ghost house
-      void embeddingStore.getState().removeVector(id)
+    deleteCard: (id) => get().deleteCards(new Set([id])),
+
+    deleteCards: (ids) => {
+      const cards = get().cards
+      const removed = [...ids].filter(id => Object.prototype.hasOwnProperty.call(cards, id))
+      if (!removed.length) return
+      const next = { ...cards }
+      for (const id of removed) delete next[id]
+      set({ cards: next })
+      for (const id of removed) {
+        useEditorHistoryStore.getState().clearHistory(id)
+        forgetCardPreview(id)
+        void embeddingStore.getState().removeVector(id)
+      }
     },
 
     softDeleteCard: (id) => {
-      set((state) => {
-        const existing = state.cards[id]
-        if (!existing) return state
-        return { cards: { ...state.cards, [id]: { ...existing, deletedAt: Date.now() } } }
-      })
+      const card = get().cards[id]
+      if (!card || card.deletedAt != null) return
+      set(state => ({ cards: { ...state.cards, [id]: { ...card, deletedAt: Date.now() } } }))
+      useEditorHistoryStore.getState().clearHistory(id)
+      forgetCardPreview(id)
       void embeddingStore.getState().removeVector(id)
     },
 
@@ -201,17 +233,27 @@ export const useCardStore = create<CardStore>()(
         previewHTMLCache.set(card.content, cached)
         return cached
       }
-      // 3) 未命中：计算一次并写回缓存（带容量上限的近似 LRU）
+      // 3) 编辑中不重算预览：画布该卡片显示的是编辑器，预览在退出编辑后自然刷新
+      if (useViewStore.getState().editingCardId === cardId) {
+        const last = lastPreviewByCard.get(cardId)
+        if (last !== undefined) return last
+      }
+      // 4) 未命中：计算一次并写回缓存（带容量上限的近似 LRU）
       const html = renderBlocksToHTML(card.content)
       cachePreviewHTML(card.content, html)
+      rememberCardPreview(cardId, html)
       return html
     },
 
     // Generate previewHTML for a batch of cards (e.g. visible in library)
     ensurePreviewHTMLBatch: (cardIds) => {
       const state = get()
+      const editingCardId = useViewStore.getState().editingCardId
       const updates: Record<string, GlobalCard> = {}
       for (const id of cardIds) {
+        // 编辑中的卡片预览会被刻意复用旧值，这里不能把旧值固化进 store，
+        // 否则退出编辑后的补刷会被「已有 previewHTML」挡掉。
+        if (id === editingCardId) continue
         const card = state.cards[id]
         if (card && !card.previewHTML && card.content) {
           // 复用 getPreviewHTML 的缓存路径，避免此处独立计算

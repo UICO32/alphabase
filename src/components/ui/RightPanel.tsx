@@ -5,10 +5,9 @@ import { useLibraryStore } from '../../stores/libraryStore'
 import { useCardStore, useCard } from '../../stores/cardStore'
 import { useIsDarkMode } from '../../hooks/useIsDarkMode'
 import { CollapseButton } from './SharedUI'
-import { GalleryVerticalEnd, FileText, ArrowLeftToLine, Globe, Compass } from 'lucide-react'
+import { GalleryVerticalEnd, FileText, ArrowLeftToLine, Globe } from 'lucide-react'
 import { WebviewPanel } from './WebviewPanel'
 import { CardEditorEntry } from '../editor/CardEditorEntry'
-import { LazyAgentReachPanel, preloadAgentReachPanel } from './lazyAgentReachPanel'
 import { LazyCardLibraryView } from './lazyCardLibraryView'
 import { CardLibrarySkeleton } from './CardLibrarySkeleton'
 import { ResponsiveSidePanel } from './ResponsiveSidePanel'
@@ -190,8 +189,8 @@ export function RightPanel({ integratedSurface = false, mode = 'wide', open, onO
               role="tablist"
               aria-label="右侧面板内容"
 	          style={{
-	            '--active-index': rightPanelActiveTab === 'library' ? 0 : rightPanelActiveTab === 'channels' ? 1 : 2,
-	            '--seg-count': showEditorTab ? 3 : 2,
+	            '--active-index': rightPanelActiveTab === 'library' ? 0 : 1,
+	            '--seg-count': showEditorTab ? 2 : 1,
 	          } as React.CSSProperties}
 	        >
 	          <button
@@ -202,17 +201,6 @@ export function RightPanel({ integratedSurface = false, mode = 'wide', open, onO
 	          >
 	            <GalleryVerticalEnd size={14} />
 	            卡片库
-	          </button>
-	          <button
-	            onClick={() => setRightPanelActiveTab('channels')}
-                role="tab"
-                aria-selected={rightPanelActiveTab === 'channels'}
-	            onPointerEnter={preloadAgentReachPanel}
-	            onFocus={preloadAgentReachPanel}
-	            className={`segmented-item cursor-pointer w-[84px] justify-center whitespace-nowrap ${rightPanelActiveTab === 'channels' ? 'segmented-item-active' : ''}`}
-	          >
-	            <Compass size={14} />
-	            频道
 	          </button>
 	          {showEditorTab && (
 	            <button
@@ -230,19 +218,7 @@ export function RightPanel({ integratedSurface = false, mode = 'wide', open, onO
 	      </div>
 
       <div className="flex-1 overflow-y-auto">
-        {rightPanelActiveTab === 'channels' ? (
-          panelOpen && (
-            <Suspense
-              fallback={(
-                <div role="status" aria-label="正在加载频道" className="flex h-full items-center justify-center text-sm text-text-tertiary">
-                  正在加载频道…
-                </div>
-              )}
-            >
-              <LazyAgentReachPanel />
-            </Suspense>
-          )
-        ) : rightPanelActiveTab === 'library' ? (
+        {rightPanelActiveTab === 'library' ? (
           panelOpen && (
             <Suspense fallback={<CardLibrarySkeleton compact />}>
               <LazyCardLibraryView onOpenSettings={onOpenSettings} compact />

@@ -3,6 +3,7 @@ import { useBoardStore } from '../stores/boardStore'
 import { useViewStore } from '../stores/viewStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { useProjectStore } from '../stores/projectStore'
+import { useTrashStore } from '../stores/trashStore'
 import { emit } from '../stores/eventBus'
 
 export function useBoardActions() {
@@ -53,10 +54,20 @@ export function useBoardActions() {
       return false
     }
     const board = boards.find(b => b.id === boardId)
-    if (window.confirm(`确定删除画板「${board?.name || boardId}」？`)) {
-      // 项目画布：联动删除项目元数据（画布快照文件仍由 boardStore/syncEngine 清理）
-      if (board?.isProject) {
-        useProjectStore.getState().deleteProject(boardId)
+    if (window.confirm(`确定删除画板「${board?.name || boardId}」？可在回收站恢复。`)) {
+      if (board) {
+        // 删除画板进回收站：保留画板快照与项目元数据，清空回收站才彻底删除。
+        useTrashStore.getState().addItem({
+          id: crypto.randomUUID(),
+          cardId: board.id,
+          title: board.name,
+          content: '',
+          color: 'white',
+          kind: 'board',
+          createdAt: board.createdAt,
+          updatedAt: board.updatedAt,
+          isProject: board.isProject,
+        })
       }
       useBoardStore.getState().deleteBoard(boardId)
       if (activeBoardId === boardId) {

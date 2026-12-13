@@ -1,8 +1,7 @@
 import { useLibraryStore } from '../../stores/libraryStore'
-import { usePanelStore } from '../../stores/panelStore'
 import { useFrameInteraction, enterLassoMode, enterTextToolMode } from '../canvas/utils/frameInteraction'
 import { emit } from '../../stores/eventBus'
-import { Plus, ZoomIn, ZoomOut, Maximize, Scissors, Frame, Axis3d, GalleryVerticalEnd, Compass, Type } from 'lucide-react'
+import { Plus, ZoomIn, ZoomOut, Maximize, Scissors, Frame, Axis3d, GalleryVerticalEnd, Type } from 'lucide-react'
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from '@/components/ui/shadcn/tooltip'
 
 interface ToolbarProps {
@@ -10,10 +9,9 @@ interface ToolbarProps {
   onClipUrl?: () => void
   showTopography?: boolean
   onToggleTopography?: () => void
-  onOpenRightPanel?: () => void
 }
 
-export function Toolbar({ onAddCard, onClipUrl, showTopography, onToggleTopography, onOpenRightPanel }: ToolbarProps) {
+export function Toolbar({ onAddCard, onClipUrl, showTopography, onToggleTopography }: ToolbarProps) {
   // 只订阅整数百分比，缩放微调时（如 100%→99.9%）不触发工具栏重渲染
   const zoomPercent = useLibraryStore(s => Math.round(s.zoom * 100))
   const isLassoMode = useFrameInteraction(s => s.lassoMode)
@@ -64,23 +62,6 @@ export function Toolbar({ onAddCard, onClipUrl, showTopography, onToggleTopograp
             </TooltipTrigger>
             <TooltipContent side="top">剪藏网页</TooltipContent>
           </Tooltip>
-
-		          <Tooltip>
-		            <TooltipTrigger asChild>
-		              <button
-                        aria-label="打开频道"
-		                onClick={() => {
-		                  usePanelStore.getState().setRightPanelActiveTab('channels')
-		                  if (onOpenRightPanel) onOpenRightPanel()
-		                  else usePanelStore.getState().setRightPanelCollapsed(false)
-		                }}
-		                className="action-icon-btn p-2 rounded-full"
-	              >
-	                <Compass size={16} />
-	              </button>
-	            </TooltipTrigger>
-	            <TooltipContent side="top">频道浏览</TooltipContent>
-	          </Tooltip>
 
           <Tooltip>
             <TooltipTrigger asChild>

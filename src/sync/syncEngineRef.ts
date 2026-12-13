@@ -1,4 +1,5 @@
 import type { WorkspaceSyncEngine } from './syncEngine'
+import { emit } from '../stores/eventBus'
 
 let activeEngine: WorkspaceSyncEngine | null = null
 
@@ -17,8 +18,13 @@ export function getActiveSyncEngine(): WorkspaceSyncEngine | null {
   return activeEngine
 }
 
-export async function flushActiveSyncEngine() {
+export async function flushActiveSyncEngine(snapshot = false) {
   if (activeEngine) {
+    if (snapshot) {
+      emit('flush-card-editors', undefined)
+      emit('save-current-board', undefined)
+      return activeEngine.flushForSnapshot()
+    }
     await activeEngine.flushAll()
   }
 }

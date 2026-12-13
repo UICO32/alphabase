@@ -2,7 +2,12 @@ import type { Node } from '@xyflow/react'
 import type { CardNodeData } from '../../../types/card'
 import type { FrameNodeData, FrameLayoutSnapshot } from '../FrameNode'
 
-export type FrameLayout = 'free' | 'bento' | 'kanban'
+export type FrameLayout = 'free' | 'kanban'
+
+/** 旧数据里可能还留着已废弃的布局名（如 'bento'），统一按自由画布处理。 */
+export function normalizeFrameLayout(value: unknown): FrameLayout {
+  return value === 'kanban' ? 'kanban' : 'free'
+}
 
 export interface KanbanColumn {
   id: string
@@ -17,14 +22,10 @@ export interface LayoutResult {
 
 const HEADER_HEIGHT = 8
 const PADDING = 16
-const GAP = 12
 export const KANBAN_COL_HEADER_H = 32
 export const KANBAN_CARD_HEIGHT = 140
 export const KANBAN_CARD_GAP = 10
 export const KANBAN_COL_GAP = 16
-const BENTO_CARD_WIDTH = 260
-const BENTO_CARD_MIN_HEIGHT = 160
-const BENTO_CARD_MAX_HEIGHT = 260
 
 export const DEFAULT_KANBAN_COLUMNS: KanbanColumn[] = [
   { id: 'col-0', title: 'To Do', color: '#6366f1' },
@@ -38,8 +39,6 @@ export function computeLayout(
   layout: FrameLayout,
 ): LayoutResult {
   switch (layout) {
-    case 'bento':
-      return computeBentoLayout(frame, childNodes)
     case 'kanban':
       return computeKanbanLayout(frame, childNodes)
     case 'free':
@@ -61,33 +60,6 @@ function computeFreeLayout(frame: Node, childNodes: Node[]): LayoutResult {
       }
     }
   }
-  return { positions }
-}
-
-function computeBentoLayout(frame: Node, childNodes: Node[]): LayoutResult {
-  const positions: Record<string, { x: number; y: number; width: number; height: number }> = {}
-  if (childNodes.length === 0) return { positions }
-
-  const frameW = (frame.data.width as number) ?? frame.width ?? 600
-  const contentW = frameW - PADDING * 2
-  const columnCount = Math.max(1, Math.floor((contentW + GAP) / (BENTO_CARD_WIDTH + GAP)))
-  const cardWidth = Math.min(BENTO_CARD_WIDTH, Math.floor((contentW - (columnCount - 1) * GAP) / columnCount))
-  const columnHeights = Array.from({ length: columnCount }, () => HEADER_HEIGHT + PADDING)
-
-  childNodes.forEach((node) => {
-    const data = node.data as CardNodeData
-    const measuredHeight = data.height ?? BENTO_CARD_MIN_HEIGHT
-    const cardHeight = Math.max(BENTO_CARD_MIN_HEIGHT, Math.min(BENTO_CARD_MAX_HEIGHT, measuredHeight))
-    const col = columnHeights.indexOf(Math.min(...columnHeights))
-    positions[node.id] = {
-      x: PADDING + col * (cardWidth + GAP),
-      y: columnHeights[col],
-      width: cardWidth,
-      height: cardHeight,
-    }
-    columnHeights[col] += cardHeight + GAP
-  })
-
   return { positions }
 }
 
@@ -194,10 +166,6 @@ export function restoreOrComputePositions(
 ): LayoutResult {
   const computed = computeLayout(frame, childNodes, targetLayout)
   void currentVersion
-  // bento 始终重新计算（自动排列型布局）
-  if (targetLayout === 'bento') {
-    return computed
-  }
   // free 布局：位置由用户手动放置，永远不重新计算
   if (targetLayout === 'free') {
     const positions: Record<string, { x: number; y: number; width?: number; height?: number }> = {}
@@ -227,10 +195,6 @@ export function restoreFrameDimensions(
   frameData: FrameNodeData,
   targetLayout: FrameLayout,
 ): { width: number; height: number; columns?: KanbanColumn[] } {
-  // bento 始终用当前尺寸（自动排列型布局）
-  if (targetLayout === 'bento') {
-    return { width: frameData.width, height: frameData.height }
-  }
   const snapshot = frameData.layoutSnapshots?.[targetLayout]
   const currentVersion = frameData.snapshotVersion ?? 0
   if (snapshot && (snapshot.version ?? 0) >= currentVersion) {

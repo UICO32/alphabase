@@ -1,4 +1,4 @@
-import { memo, useState, useCallback, useRef, useEffect, useSyncExternalStore, useContext } from 'react'
+import { memo, useState, useLayoutEffect, useCallback, useRef, useEffect, useSyncExternalStore, useContext } from 'react'
 import { useReactFlow, NodeResizeControl, type NodeProps } from '@xyflow/react'
 import type { Node } from '@xyflow/react'
 import { ArrowUpRight, Trash2, AlignLeft, AlignCenter, AlignRight } from 'lucide-react'
@@ -9,7 +9,6 @@ import { CardHandles } from './card/CardHandles'
 import { AnnotationEditor, type AnnotationEditorHandle } from '../editor/AnnotationEditor'
 import { useThemeStore } from '../../stores/themeStore'
 import {
-  CARD_COLORS,
   ANNOTATION_FONT_SIZES,
   DEFAULT_ANNOTATION_HEIGHT,
   type CardColor,
@@ -22,12 +21,23 @@ import { normalizeAnnotationContent } from '../../utils/annotationContent'
 
 type TextAnnotationNodeType = Node<TextAnnotationNodeData, 'text'>
 
+const TEXT_COLORS: Record<CardColor, { name: string; light: string; dark: string }> = {
+  white:  { name: '默认', light: 'var(--fg-primary)', dark: 'var(--fg-primary)' },
+  red:    { name: '红色', light: '#c62d39', dark: '#ff8585' },
+  orange: { name: '橙色', light: '#b4490a', dark: '#ffab69' },
+  yellow: { name: '黄色', light: '#936700', dark: '#facc45' },
+  green:  { name: '绿色', light: '#16804a', dark: '#66d99a' },
+  cyan:   { name: '青色', light: '#087889', dark: '#57d5df' },
+  blue:   { name: '蓝色', light: '#2563d9', dark: '#80b2ff' },
+  purple: { name: '紫色', light: '#833bc4', dark: '#c89aff' },
+  pink:   { name: '粉色', light: '#bd3377', dark: '#fa8bc2' },
+  gray:   { name: '灰色', light: '#666d78', dark: '#adb5c2' },
+}
+
 const FONT_SIZE_ORDER: AnnotationFontSize[] = ['sm', 'md', 'lg', 'xl']
-const MIN_ANNOTATION_WIDTH = 160
+const MIN_ANNOTATION_WIDTH = 28
 const MAX_ANNOTATION_WIDTH = 720
-const MIN_ANNOTATION_HEIGHT = DEFAULT_ANNOTATION_HEIGHT
 const ANNOTATION_PADDING_X = 10
-const ANNOTATION_PADDING_Y = 7
 const ALIGN_OPTIONS: { value: AnnotationAlign; Icon: typeof AlignLeft; title: string }[] = [
   { value: 'left', Icon: AlignLeft, title: 'Align left' },
   { value: 'center', Icon: AlignCenter, title: 'Align center' },
@@ -39,18 +49,16 @@ function getNextFontSize(current: AnnotationFontSize): AnnotationFontSize {
   return FONT_SIZE_ORDER[(idx + 1) % FONT_SIZE_ORDER.length]
 }
 
-export const TextAnnotationNode = memo(({ id, data, selected }: NodeProps<TextAnnotationNodeType>) => {
+export const TextAnnotationNode = memo(({ id, data, selected, dragging }: NodeProps<TextAnnotationNodeType>) => {
   // 多选状态由画布统一计算（context），多选时隐藏自身选中态
   const multiSelected = useContext(MultiSelectContext)
   const showSelected = selected && !multiSelected
   const { setNodes, setEdges } = useReactFlow()
   const isDarkMode = useThemeStore(s => s.isDarkMode)
   const [isEditing, setIsEditing] = useState(false)
-  const [isHovered, setIsHovered] = useState(false)
   const editorRef = useRef<AnnotationEditorHandle>(null)
   const nodeRef = useRef<HTMLDivElement>(null)
   const measuredHeightRef = useRef<number>(data.height ?? DEFAULT_ANNOTATION_HEIGHT)
-  const autoEditConsumedRef = useRef(false)
 
   const color: CardColor = data.color ?? 'white'
   const fontSize: AnnotationFontSize = data.fontSize ?? 'md'
@@ -73,30 +81,23 @@ export const TextAnnotationNode = memo(({ id, data, selected }: NodeProps<TextAn
 
   // ── autoEdit：工具放置后自动进入编辑态（参考 CardNode isAutoEdit 模式）──
   const isAutoEdit = useFrameInteraction((s) => s.autoEditAnnoId === id)
-  useEffect(() => {
-    if (!isAutoEdit || autoEditConsumedRef.current) return
-    autoEditConsumedRef.current = true
+  useLayoutEffect(() => {
+    if (!isAutoEdit) return
     setIsEditing(true)
-    // 消费标记，避免重复触发；清理必须独立成句，不能写进注释行尾。
     useFrameInteraction.setState({ autoEditAnnoId: null })
-    // Keep this frame alive through React Strict Mode's effect replay. The
-    // optional ref access makes it harmless if the node was removed meanwhile.
-    requestAnimationFrame(() => editorRef.current?.focus())
   }, [isAutoEdit])
 
-  // ── 编辑态设 dragHandle，避免拖拽与编辑冲突（参考 CardNode 模式）──
-  useEffect(() => {
-    setNodes((nds) => {
-      const idx = nds.findIndex((n) => n.id === id)
-      if (idx === -1) return nds
-      const me = nds[idx]
-      const newDragHandle = isEditing ? '.text-anno-drag-handle' : undefined
-      if (me.dragHandle === newDragHandle) return nds
-      const next = [...nds]
-      next[idx] = { ...me, ...(me.dragHandle !== newDragHandle ? { dragHandle: newDragHandle } : {}) }
-      return next
-    })
-  }, [isEditing, id, setNodes])
+  const handleFocus = useCallback(() => {
+    setIsEditing(true)
+    // 输入时不保留画布选区，点空白失焦不会闪出选中框。
+    setNodes(nodes => nodes.some(n => n.selected)
+      ? nodes.map(n => n.selected ? { ...n, selected: false } : n)
+      : nodes)
+  }, [setNodes])
+
+  const handleFinish = useCallback(() => {
+    setNodes(nodes => nodes.map(n => n.id === id ? { ...n, selected: true } : n))
+  }, [id, setNodes])
 
   // React Flow may prevent the pane's pointerdown default, so relying on the
   // browser to blur the textarea leaves empty annotations behind. Blur from a
@@ -128,7 +129,7 @@ export const TextAnnotationNode = memo(({ id, data, selected }: NodeProps<TextAn
     })
     const observer = new ResizeObserver(entries => {
       for (const entry of entries) {
-        const measuredH = Math.max(MIN_ANNOTATION_HEIGHT, Math.round(entry.contentRect.height))
+        const measuredH = Math.round(entry.borderBoxSize[0].blockSize)
         if (measuredH < 10) return
         heightBatcher.schedule(measuredH)
       }
@@ -140,23 +141,23 @@ export const TextAnnotationNode = memo(({ id, data, selected }: NodeProps<TextAn
     }
   }, [id, setNodes])
 
-  // ── 点击：连接完成 or 进入编辑（复刻 CardNode.handleCardClick 核心）──
+  const handleFitText = useCallback((event: React.MouseEvent) => {
+    event.stopPropagation()
+    if (multiSelected || isConnecting) return
+    const textWidth = editorRef.current?.measureWidth()
+    if (!textWidth) return
+    const width = Math.min(MAX_ANNOTATION_WIDTH, Math.max(MIN_ANNOTATION_WIDTH, textWidth + ANNOTATION_PADDING_X * 2 + 1))
+    setNodes(nodes => nodes.map(n => n.id === id
+      ? { ...n, width, height: undefined, data: { ...n.data, width } }
+      : n))
+  }, [id, isConnecting, multiSelected, setNodes])
+
   const handleNodeClick = useCallback((e: React.MouseEvent) => {
-    if (isConnectionTarget || isNearbyTarget) {
-      e.stopPropagation()
-      const preview = connectionMediator.getPreviewCandidate()
-      if (preview?.targetNodeId === id) {
-        connectionMediator.complete(id, preview.targetHandleId)
-      }
-      return
-    }
-    // 点击编辑器内部不拦截
-    const target = e.target as HTMLElement
-    if (target.closest('textarea, [contenteditable="true"]')) return
-    if (isEditing) return
-    setIsEditing(true)
-    requestAnimationFrame(() => editorRef.current?.focus())
-  }, [isConnectionTarget, isNearbyTarget, id, isEditing])
+    if (!isConnectionTarget && !isNearbyTarget) return
+    e.stopPropagation()
+    const preview = connectionMediator.getPreviewCandidate()
+    if (preview?.targetNodeId === id) connectionMediator.complete(id, preview.targetHandleId)
+  }, [isConnectionTarget, isNearbyTarget, id])
 
   const handleStartConnection = useCallback((e: React.MouseEvent) => {
     e.stopPropagation()
@@ -197,65 +198,45 @@ export const TextAnnotationNode = memo(({ id, data, selected }: NodeProps<TextAn
     if (normalized.content !== finalContent) updateData({ content: normalized.content })
   }, [id, setEdges, setNodes, updateData])
 
-  // 工具条仅在选中/编辑/连接态出现；hover 不弹出，避免干扰阅读
-  const showToolbar = selected || isEditing || isConnecting
-  const colorStroke = CARD_COLORS[color]?.stroke ?? CARD_COLORS.white.stroke
+  const showToolbar = showSelected && !isEditing && !isConnecting && !dragging
   const fontPx = ANNOTATION_FONT_SIZES[fontSize]
-  const frameColor = isEditing
-    ? 'var(--accent-blue, #3b82f6)'
-    : showSelected
-      ? 'var(--border-strong, #9ca3af)'
-      : isHovered
-        ? 'var(--border-subtle, #d4d4d8)'
-        : 'transparent'
-
-  const handleMouseEnter = useCallback(() => setIsHovered(true), [])
-  const handleMouseLeave = useCallback(() => setIsHovered(false), [])
+  const theme = isDarkMode ? 'dark' : 'light'
+  const textColor = (TEXT_COLORS[color] ?? TEXT_COLORS.white)[theme]
 
   return (
     <div
       ref={nodeRef}
       className={`text-anno-node relative ${isEditing ? 'text-anno-node--editing' : ''}`}
-      style={{
-        width: '100%',
-        minWidth: MIN_ANNOTATION_WIDTH,
-        minHeight: MIN_ANNOTATION_HEIGHT,
-        border: `1.5px solid ${frameColor}`,
-        boxShadow: isEditing ? '0 0 0 2px rgba(59, 130, 246, 0.12)' : 'none',
-        borderRadius: 6,
-        cursor: isEditing ? 'text' : 'grab',
-        background: 'transparent',
-        transition: 'border-color 120ms ease, box-shadow 120ms ease',
-      }}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
+      data-selected={showSelected}
+      data-connecting={isConnecting}
+      style={{ padding: `7px ${ANNOTATION_PADDING_X}px`, minWidth: MIN_ANNOTATION_WIDTH }}
       onClick={handleNodeClick}
-      onDoubleClick={(event) => event.stopPropagation()}
+      onDoubleClick={handleFitText}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {/* Transparent right-edge hit area: width is user-controlled, height follows content. */}
-      {(isHovered || showSelected) && !multiSelected && (
+      {!multiSelected && !isConnecting && (
         <NodeResizeControl
           position="right"
           resizeDirection="horizontal"
           minWidth={MIN_ANNOTATION_WIDTH}
           maxWidth={MAX_ANNOTATION_WIDTH}
-          minHeight={MIN_ANNOTATION_HEIGHT}
-          style={{ width: 20, right: -10, background: 'transparent', border: 'none' }}
-          className="!border-0 !bg-transparent !opacity-0"
+          autoScale={false}
+          style={{ width: 14, height: '100%', background: 'transparent', border: 'none' }}
+          className="text-anno-resize nopan"
           onResizeEnd={(_, params) => updateData({ width: Math.round(params.width) })}
         />
       )}
 
-      {/* 浮动工具条（仅选中/编辑/连接态） */}
       {showToolbar && (
         <div
-          className="ui-floating-surface ui-floating-content"
+          className="ui-floating-surface ui-floating-content nodrag nopan"
+          onClick={event => event.stopPropagation()}
+          onDoubleClick={event => event.stopPropagation()}
           data-side="top"
           onPointerDown={(e) => e.stopPropagation()}
           style={{
             position: 'absolute',
-            top: -42,
+            bottom: 'calc(100% + 8px)',
             left: '50%',
             transform: 'translateX(-50%)',
             display: 'flex',
@@ -298,7 +279,7 @@ export const TextAnnotationNode = memo(({ id, data, selected }: NodeProps<TextAn
           <div style={{ width: 1, height: 14, background: isDarkMode ? '#3f3f46' : '#e4e4e7' }} />
 
           {/* 色板：小圆点 */}
-          <ColorDotPicker color={color} onChange={handleColorChange} />
+          <ColorDotPicker color={color} theme={theme} onChange={handleColorChange} />
 
           <div style={{ width: 1, height: 14, background: isDarkMode ? '#3f3f46' : '#e4e4e7' }} />
 
@@ -324,57 +305,21 @@ export const TextAnnotationNode = memo(({ id, data, selected }: NodeProps<TextAn
         </div>
       )}
 
-      {/* 内容区：拖拽 handle + 可选圆点 + 编辑器 */}
-      {color !== 'white' && (
-        <div
-          className={isEditing ? 'text-anno-drag-handle' : undefined}
-          style={{
-            position: 'absolute',
-            top: 3,
-            left: ANNOTATION_PADDING_X,
-            right: ANNOTATION_PADDING_X,
-            height: 2,
-            borderRadius: 999,
-            backgroundColor: colorStroke,
-            opacity: 0.9,
-            cursor: isEditing ? 'grab' : 'inherit',
-            pointerEvents: isEditing ? 'auto' : 'none',
-          }}
+      <div style={{
+        ['--anno-font-size' as string]: `${fontPx}px`,
+        color: textColor,
+        fontWeight: color === 'white' ? undefined : 500,
+      }}>
+        <AnnotationEditor
+          ref={editorRef}
+          content={data.content}
+          align={align}
+          editable={isEditing}
+          onChange={(newContent) => updateData({ content: newContent })}
+          onFocus={handleFocus}
+          onFinish={handleFinish}
+          onBlur={handleEditorBlur}
         />
-      )}
-
-      <div
-        className={isEditing ? undefined : 'text-anno-drag-handle'}
-        style={{
-          display: 'flex',
-          alignItems: 'flex-start',
-          padding: `${ANNOTATION_PADDING_Y}px ${ANNOTATION_PADDING_X}px`,
-          paddingTop: color !== 'white' ? ANNOTATION_PADDING_Y + 5 : ANNOTATION_PADDING_Y,
-        }}
-      >
-        <div
-          style={{ flex: 1, minWidth: 0 }}
-          onPointerDown={isEditing ? (e) => e.stopPropagation() : undefined}
-          onMouseDown={isEditing ? (e) => e.stopPropagation() : undefined}
-          onClick={(e) => {
-            if (isEditing) {
-              e.stopPropagation()
-              editorRef.current?.focus()
-            }
-          }}
-        >
-          <div style={{ ['--anno-font-size' as string]: `${fontPx}px` }}>
-            <AnnotationEditor
-              ref={editorRef}
-              content={data.content}
-              align={align}
-              editable={isEditing}
-              onChange={(newContent) => updateData({ content: newContent })}
-              onFocus={() => {}}
-              onBlur={handleEditorBlur}
-            />
-          </div>
-        </div>
       </div>
 
       <CardHandles />
@@ -387,9 +332,11 @@ TextAnnotationNode.displayName = 'TextAnnotationNode'
 // ── 色板小圆点选择器 ──
 const ColorDotPicker = memo(function ColorDotPicker({
   color,
+  theme,
   onChange,
 }: {
   color: CardColor
+  theme: 'light' | 'dark'
   onChange: (c: CardColor) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -404,7 +351,7 @@ const ColorDotPicker = memo(function ColorDotPicker({
         <span style={{
           display: 'block',
           width: 12, height: 12, borderRadius: '50%',
-          backgroundColor: CARD_COLORS[color].stroke,
+          backgroundColor: (TEXT_COLORS[color] ?? TEXT_COLORS.white)[theme],
           flexShrink: 0,
         }} />
       </button>
@@ -423,18 +370,19 @@ const ColorDotPicker = memo(function ColorDotPicker({
             borderRadius: 8,
             width: 110,
           }}>
-            {(Object.keys(CARD_COLORS) as CardColor[]).map((c) => (
+            {(Object.keys(TEXT_COLORS) as CardColor[]).map((c) => (
               <button
                 key={c}
                 onClick={(e) => { e.stopPropagation(); onChange(c); setOpen(false) }}
                 style={{
                   width: 14, height: 14, borderRadius: '50%',
-                  backgroundColor: CARD_COLORS[c].stroke,
+                  backgroundColor: TEXT_COLORS[c][theme],
                   border: color === c ? '2px solid #fff' : '2px solid transparent',
-                  boxShadow: color === c ? `0 0 0 1.5px ${CARD_COLORS[c].stroke}` : 'none',
+                  boxShadow: color === c ? `0 0 0 1.5px ${TEXT_COLORS[c][theme]}` : 'none',
                   cursor: 'pointer',
                 }}
-                title={c}
+                title={TEXT_COLORS[c].name}
+                aria-pressed={color === c}
               />
             ))}
           </div>

@@ -68,18 +68,6 @@ vi.mock('./SharedUI', () => ({ EmptyState: () => createElement('div', null, 'emp
 vi.mock('./CardLibraryRelevanceButton', () => ({
   CardLibraryRelevanceButton: () => createElement('button', { type: 'button' }, '相关性'),
 }))
-vi.mock('@floating-ui/react', () => ({
-  useFloating: () => ({
-    refs: { setReference: vi.fn(), setFloating: vi.fn() },
-    context: {},
-    floatingStyles: {},
-  }),
-  useClick: () => ({}),
-  useDismiss: () => ({}),
-  useInteractions: () => ({ getReferenceProps: () => ({}), getFloatingProps: () => ({}) }),
-  offset: vi.fn(),
-  flip: vi.fn(),
-}))
 
 afterEach(() => {
   cleanup()

@@ -21,114 +21,76 @@ interface CopiedCard {
 }
 
 interface UseCanvasKeyboardOptions {
-  undo: () => HistoryEntry | null
-  redo: () => HistoryEntry | null
+  undo: (current: HistoryEntry) => HistoryEntry | null
+  redo: (current: HistoryEntry) => HistoryEntry | null
+  capture: () => HistoryEntry
+  snapshotNow: () => void
   setNodes: (updater: Node[] | ((prev: Node[]) => Node[])) => void
   setEdges: (updater: Edge[] | ((prev: Edge[]) => Edge[])) => void
   clear: () => void
   getNodes: () => Node[]
 }
 
-function applyEntry(entry: HistoryEntry, setNodes: (updater: Node[] | ((prev: Node[]) => Node[])) => void, setEdges: (updater: Edge[] | ((prev: Edge[]) => Edge[])) => void) {
-  setNodes(entry.nodes.map(n => ({ ...n, selected: false })))
-  setEdges(entry.edges.map(e => ({ ...e })))
-  if (entry.deletedCardsContent) {
-    const cardStore = useCardStore.getState()
-    const nodeIds = new Set(entry.nodes.map(n => n.id))
-    for (const [id, card] of Object.entries(entry.deletedCardsContent)) {
-      if (nodeIds.has(id)) {
-        if (!cardStore.cards[id]) {
-          cardStore.addCard(card)
-        }
-      } else {
-        if (cardStore.cards[id]) {
-          cardStore.deleteCard(id)
-        }
-      }
-    }
-  }
-}
+export function useCanvasKeyboard({ undo, redo, setNodes, setEdges, clear, getNodes, capture, snapshotNow }: UseCanvasKeyboardOptions) {
+  const restore = useCallback((step: UseCanvasKeyboardOptions['undo']) => {
+    const entry = step(capture())
+    if (!entry) return
+    const view = useViewStore.getState()
+    if (view.canvasEditingCardId) view.closeCardEditor()
+    // 画布只拥有引用。跳过已从卡片库删除的卡片，不用历史正文覆盖其他画板的编辑。
+    const cards = useCardStore.getState().cards
+    const nodes = entry.nodes.filter(node => {
+      if (node.type !== 'card') return true
+      const card = cards[String(node.data.cardId ?? node.id)]
+      return card && !card.deletedAt
+    })
+    const ids = new Set(nodes.map(node => node.id))
+    setNodes(nodes.map(node => ({ ...node, selected: false })))
+    setEdges(entry.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target)))
+  }, [capture, setNodes, setEdges])
 
-export function useCanvasKeyboard({ undo, redo, setNodes, setEdges, clear, getNodes }: UseCanvasKeyboardOptions) {
-  const handleUndo = useCallback(() => {
-    const entry = undo()
-    if (entry) applyEntry(entry, setNodes, setEdges)
-  }, [undo, setNodes, setEdges])
-
-  const handleRedo = useCallback(() => {
-    const entry = redo()
-    if (entry) applyEntry(entry, setNodes, setEdges)
-  }, [redo, setNodes, setEdges])
+  const handleUndo = useCallback(() => restore(undo), [restore, undo])
+  const handleRedo = useCallback(() => restore(redo), [restore, redo])
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const isCtrl = e.ctrlKey || e.metaKey
-      if (!isCtrl) return
+      if (!isCtrl || e.defaultPrevented || e.isComposing || e.altKey) return
 
-      const isUndo = e.key === 'z' && !e.shiftKey
-      const isRedo = (e.key === 'z' && e.shiftKey) || e.key === 'y'
+      const key = e.key.toLowerCase()
+      const isUndo = key === 'z' && !e.shiftKey
+      const isRedo = (key === 'z' && e.shiftKey) || key === 'y'
       if (!isUndo && !isRedo) return
 
       const activeEl = document.activeElement
-      const inEditor = activeEl && activeEl.closest('.card-blocknote-editor')
-      if (inEditor) {
-        const editingCardId = useViewStore.getState().editingCardId
-        const editorHandle = editingCardId ? getEditorHandleForCard(editingCardId) : null
-        const pmSuppressed = editingCardId ? isProseMirrorSuppressed(editingCardId) : false
+      // 捕获阶段判断原生历史深度。等到冒泡时，编辑器可能已经消费了最后一次撤销。
+      if (activeEl?.closest('.card-blocknote-editor')) {
+        if (!activeEl.closest('.react-flow__node .ProseMirror')) return
+        const id = useViewStore.getState().canvasEditingCardId
+        const editor = id && getEditorHandleForCard(id)
+        if (!id || !editor) return
+        if (!isProseMirrorSuppressed(id) && (isUndo ? editor.canUndo() : editor.canRedo())) return
 
-        if (isUndo) {
-          if (!pmSuppressed && editorHandle && editorHandle.canUndo()) {
-            e.stopImmediatePropagation()
-            return
-          }
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          if (editingCardId) {
-            const historyStore = useEditorHistoryStore.getState()
-            const cardStore = useCardStore.getState()
-            const content = historyStore.undoContent(editingCardId)
-            if (content) {
-              cardStore.updateCard(editingCardId, { content })
-              if (editorHandle) editorHandle.setContent(content)
-              suppressProseMirrorUndo(editingCardId)
-            }
-          }
-          return
-        }
-
-        if (isRedo) {
-          if (!pmSuppressed && editorHandle && editorHandle.canRedo()) {
-            e.stopImmediatePropagation()
-            return
-          }
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          if (editingCardId) {
-            const historyStore = useEditorHistoryStore.getState()
-            const cardStore = useCardStore.getState()
-            const content = historyStore.redoContent(editingCardId)
-            if (content) {
-              cardStore.updateCard(editingCardId, { content })
-              if (editorHandle) editorHandle.setContent(content)
-              suppressProseMirrorUndo(editingCardId)
-            }
-          }
-          return
-        }
+        const history = useEditorHistoryStore.getState()
+        const content = isUndo ? history.undoContent(id) : history.redoContent(id)
+        e.preventDefault()
+        e.stopPropagation()
+        if (content === null) return
+        useCardStore.getState().updateCard(id, { content })
+        editor.setContent(content)
+        suppressProseMirrorUndo(id)
+        return
       }
 
+      if (activeEl?.closest('input, textarea, [contenteditable], [role="textbox"]')) return
       // 非编辑态 → 画布撤销/重做
-      if (isUndo) {
-        e.preventDefault()
-        handleUndo()
-      } else {
-        e.preventDefault()
-        handleRedo()
-      }
+      e.preventDefault()
+      if (isUndo) handleUndo()
+      else handleRedo()
     }
 
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => window.removeEventListener('keydown', handleKeyDown, true)
   }, [handleUndo, handleRedo])
 
   // Ctrl+C/V: 复制粘贴卡片
@@ -214,7 +176,10 @@ export function useCanvasKeyboard({ undo, redo, setNodes, setEdges, clear, getNo
                 },
               })
             }
-            setNodes((nds) => [...nds, ...newNodes])
+            if (newNodes.length) {
+              snapshotNow()
+              setNodes((nds) => [...nds, ...newNodes])
+            }
             break
           }
         }).catch(() => {})
@@ -223,7 +188,7 @@ export function useCanvasKeyboard({ undo, redo, setNodes, setEdges, clear, getNo
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [getNodes, setNodes])
+  }, [getNodes, setNodes, snapshotNow])
 
   useEvent('reinit-workspace', () => {
     clear()

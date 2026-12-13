@@ -2,7 +2,7 @@ import { useCallback } from 'react'
 import type { Edge, Node, ReactFlowInstance } from '@xyflow/react'
 import { useBoardStore } from '../../stores/boardStore'
 import { emit } from '../../stores/eventBus'
-import { useCardStore, type GlobalCard } from '../../stores/cardStore'
+import type { GlobalCard } from '../../stores/cardStore'
 import { getActiveSyncEngine } from '../../sync/syncEngineRef'
 import { serializeBoardData } from '../../sync/boardSnapshot'
 import { DEFAULT_BOARD_VIEWPORT, type BoardEdge, type BoardNode } from '../../utils/workspace/types'
@@ -74,10 +74,7 @@ export function useCardNodeActions({
   }, [cardId, updateCard, setNodes])
 
   const handleRemoveFromBoard = useCallback(() => {
-    const cardData = useCardStore.getState().cards[cardId]
-    if (cardData) {
-      emit('remove-card-from-board', { cardId, cardContent: cardData })
-    }
+    emit('remove-card-from-board', undefined)
     setNodes((nds) => nds.filter((n) => n.id !== cardId))
     setEdges((eds) => eds.filter((e) => e.source !== cardId && e.target !== cardId))
   }, [cardId, setNodes, setEdges])

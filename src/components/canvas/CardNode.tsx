@@ -23,11 +23,14 @@ import type { FrameNodeData } from './FrameNode'
 import { computeLayout, type FrameLayout } from './utils/frameLayouts'
 import { useCardNodeActions } from './useCardNodeActions'
 import { useCardNodeEditing } from './useCardNodeEditing'
+import { isBelowEditorContent } from '../../utils/caretScan'
 import { useBoardStore } from '../../stores/boardStore'
 import { useProjectStore } from '../../stores/projectStore'
 import { embeddingStore } from '../../stores/embeddingStore'
 
 type CardNodeType = Node<CardNodeData, 'card'>
+
+const EMPTY_COLLAPSED_TEXT = { title: '', body: '' }
 
 export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) => {
   const isCollapsed = data.collapsed ?? false
@@ -53,14 +56,13 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
     isEditing,
     editorRef,
     beginEditingAt,
-    prepareEditorForReveal,
+    handleCanvasMount,
     handleContentChange,
     handleUserInput,
     handleEditorFocus,
     handleEditorBlur,
   } = useCardNodeEditing({
     cardId: data.cardId,
-    selected: !!selected,
     updateCard,
     setNodes,
   })
@@ -140,26 +142,9 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
   }, [showMiniCard, data.frameId, data.cardId, setNodes])
 
   useEffect(() => {
-    setNodes((nds) => {
-      const idx = nds.findIndex((n) => n.id === data.cardId)
-      if (idx === -1) return nds
-      const me = nds[idx]
-      const newDragHandle = isEditing ? '.card-drag-handle' : undefined
-      const newHeight = isCollapsed ? COLLAPSED_CARD_HEIGHT : undefined
-      // 守卫：状态未实际变化时直接返回原数组，避免每次挂载/更新都触发 store 更新
-      // —— 否则 100 张卡首次挂载会产生 O(n²) 的级联 setNodes（每张卡的重渲染又触发此 effect）。
-      if (me.dragHandle === newDragHandle && (newHeight === undefined || me.height === newHeight)) {
-        return nds
-      }
-      const next = [...nds]
-      next[idx] = {
-        ...me,
-        ...(me.dragHandle !== newDragHandle ? { dragHandle: newDragHandle } : {}),
-        ...(newHeight !== undefined && me.height !== newHeight ? { height: newHeight } : {}),
-      }
-      return next
-    })
-  }, [isEditing, isCollapsed, data.cardId, setNodes])
+    if (!isCollapsed || getNode(id)?.height === COLLAPSED_CARD_HEIGHT) return
+    setNodes(nds => nds.map(n => n.id === id ? { ...n, height: COLLAPSED_CARD_HEIGHT } : n))
+  }, [isCollapsed, id, getNode, setNodes])
 
   const isConnecting = useSyncExternalStore(
     connectionMediator.subscribe.bind(connectionMediator),
@@ -177,6 +162,17 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
 
   const handleMouseEnter = useCallback(() => setIsHovered(true), [])
   const handleMouseLeave = useCallback(() => setIsHovered(false), [])
+
+  // 记录按下点用于区分「拖动选区」与「普通点击」：一次文本选区手势的 mousedown
+  // 落在正文里，mouseup 却经常落在正文外的卡片内边距上（往段落头部反向选时尤其容易），
+  // 此时浏览器的 click 目标是内边距。若照常 focusAtCoords，刚选中的文本会被清成光标。
+  const mouseDownPointRef = useRef<{ x: number; y: number; inText: boolean } | null>(null)
+  const handleMouseDownCapture = useCallback((e: React.MouseEvent) => {
+    mouseDownPointRef.current = {
+      x: e.clientX, y: e.clientY,
+      inText: !!(e.target as Element).closest('[contenteditable="true"]'),
+    }
+  }, [])
 
   const handleResize = useCallback((params: { width: number; height: number; x?: number; y?: number }) => {
     setNodes((nds) =>
@@ -210,6 +206,11 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
   const handleCardClick = useCallback(
     (e: React.MouseEvent) => {
       const target = e.target as HTMLElement
+      // 菜单通过 Portal 渲染，点击仍沿 React 树冒泡，不能重新激活刚移除的卡片。
+      if (!e.currentTarget.contains(target)) {
+        e.stopPropagation()
+        return
+      }
       if (isConnectionTarget || isNearbyTarget) {
         e.stopPropagation()
         const preview = connectionMediator.getPreviewCandidate()
@@ -219,13 +220,23 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
         return
       }
       if (isCollapsed) return
-      // 点击编辑器内部时（ProseMirror contenteditable），不拦截
-      if (target.closest('[contenteditable="true"]')) return
+      if (target.closest('.react-flow__resize-control, button')) return
       // 点击划词工具栏、图片工具栏等编辑器浮层时，不要把光标移到点击坐标——
       // 这些按钮有自己的行为，focusAtCoords 会破坏当前选区并把光标插到按钮下方。
       if (target.closest('.bn-formatting-toolbar, .bn-link-toolbar, .bn-suggestion-menu, .bn-ui-container, .image-toolbar')) return
+      const body = target.closest('.card-body')
+      const documentRoot = body?.querySelector<HTMLElement>(isEditing ? '.ProseMirror' : '.card-preview-native')
+      const appendParagraph = !!documentRoot && isBelowEditorContent(documentRoot, e.clientY)
+      // 正文内的普通点击仍由原生编辑器处理。
+      if (!appendParagraph && target.closest('[contenteditable="true"]')) return
       if (isEditing) {
-        editorRef.current?.focusAtCoords({ x: e.clientX, y: e.clientY })
+        const down = mouseDownPointRef.current
+        mouseDownPointRef.current = null
+        // 短距离反拖也能形成选区。正文外的下一次普通点击仍可收起选区。
+        if (down?.inText && window.getSelection()?.type === 'Range') return
+        // 拖动过的点击（选区手势收尾）不重定位光标，保留用户刚做出的选区。
+        if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return
+        editorRef.current?.focusAtCoords({ x: e.clientX, y: e.clientY, appendParagraph })
         return
       }
       if (card) {
@@ -234,6 +245,7 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
         beginEditingAt({
           x: e.clientX,
           y: e.clientY,
+          appendParagraph,
           previewElement: preview ?? undefined,
         })
       }
@@ -287,10 +299,14 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
 
   const textColor = getCardTextColor(data.color, isDarkMode)
   const nodeHeight = isCollapsed ? COLLAPSED_CARD_HEIGHT : (data.height ?? DEFAULT_CARD_HEIGHT) as number
-  const collapsedPreviewHTML = card.previewHTML
-    || useCardStore.getState().getPreviewHTML(data.cardId)
-    || ''
-  const collapsedText = extractCollapsedCardText(card.content, collapsedPreviewHTML)
+  // 折叠态才需要正文摘要：展开的卡片不需要 previewHTML 渲染和整段 content 解析，
+  // 编辑时每次落盘提交都会重渲染本节点，这里省掉的是随正文规模线性增长的开销。
+  const collapsedText = isCollapsed
+    ? extractCollapsedCardText(
+        card.content,
+        card.previewHTML || useCardStore.getState().getPreviewHTML(data.cardId) || '',
+      )
+    : EMPTY_COLLAPSED_TEXT
 
   return (
     <CardNodeChrome
@@ -314,6 +330,7 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
       height={nodeHeight}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
+      onMouseDownCapture={handleMouseDownCapture}
       onClick={handleCardClick}
       onResize={handleResize}
       onToggleCollapse={handleToggleCollapse}
@@ -340,7 +357,7 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
             onUserInput={handleUserInput}
             onFocus={handleEditorFocus}
             onBlur={handleEditorBlur}
-            onBeforeEditorReveal={prepareEditorForReveal}
+            onCanvasMount={handleCanvasMount}
             editorRef={editorRef}
             textColor={textColor}
             onNavigateToCard={handleNavigateToCard}

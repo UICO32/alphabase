@@ -9,6 +9,8 @@ import { cleanupSubscriptions } from '../../../sync/subscriptionManager'
 import { useCardStore } from '../../../stores/cardStore'
 import { useBoardStore } from '../../../stores/boardStore'
 import { useTrashStore } from '../../../stores/trashStore'
+import { readdir } from '../../../utils/workspace/fs'
+import { WorkspaceConflictDialog, type ConflictData } from '../WorkspaceConflictDialog'
 import { emit, on } from '../../../stores/eventBus'
 
 const LAST_WORKSPACE_KEY = 'hepta-last-workspace-path'
@@ -43,7 +45,7 @@ function summaryText(summary: BackupSummary): string {
   return `${summary.cardCount} 张卡片 · ${summary.boardCount} 个画板 · ${summary.trashCount} 项回收站 · ${summary.mediaCount} 个媒体文件`
 }
 
-async function reloadWorkspaceAfterRestore(): Promise<void> {
+async function reloadWorkspaceAfterRestore(skipValidation = false): Promise<void> {
   useCardStore.setState({ cards: {}, isLoaded: false })
   useBoardStore.setState({ boards: [], activeBoardId: null, isLoaded: false, boardData: {} })
   useTrashStore.setState({ items: [] })
@@ -58,8 +60,16 @@ async function reloadWorkspaceAfterRestore(): Promise<void> {
       unsubscribe()
       resolve()
     })
-    emit('reinit-workspace', { path: localStorage.getItem(LAST_WORKSPACE_KEY) ?? undefined })
+    emit('reinit-workspace', { path: localStorage.getItem(LAST_WORKSPACE_KEY) ?? undefined, skipValidation })
   })
+}
+
+async function countFiles(path: string) {
+  const files = await readdir(path).catch((error: unknown) => {
+    if (/\bENOENT\b/.test(String(error))) return []
+    throw error
+  })
+  return files.filter(file => file.endsWith('.json') && file !== '_manifest.json').length
 }
 
 export function ExportSettings() {
@@ -68,6 +78,8 @@ export function ExportSettings() {
   const [pendingImport, setPendingImport] = useState<BackupSummary | null>(null)
   const [lastExportPath, setLastExportPath] = useState<string | null>(null)
 
+  const [comparison, setComparison] = useState<ConflictData | null>(null)
+  const [checking, setChecking] = useState(false)
   const workspacePath = localStorage.getItem(LAST_WORKSPACE_KEY)
 
   const loadRecentBackups = useCallback(async () => {
@@ -87,9 +99,42 @@ export function ExportSettings() {
     }
   }, [workspacePath])
 
+  const checkWorkspace = useCallback(async (signal?: AbortSignal) => {
+    const api = getBackupCapabilities()
+    if (!workspacePath || !api.ok || !api.value.repair) {
+      await loadRecentBackups()
+      return
+    }
+    setChecking(true)
+    try {
+      const [backups, current] = await Promise.all([
+        api.value.listRecent(workspacePath),
+        api.value.inspectCurrent?.(workspacePath).catch(() => null) ?? null,
+      ])
+      if (signal?.aborted) return
+      const latestBackup = backups[0] ?? null
+      const actualCards = current?.cardCount ?? await countFiles(`${workspacePath}/cards`)
+      const actualBoards = current?.boardCount ?? await countFiles(`${workspacePath}/boards`)
+      setRecentBackups(backups)
+      setComparison({
+        actualCards, actualBoards, latestBackup, diffItems: [],
+        modifiedAt: current?.modifiedAt ?? null,
+        metadataTime: current?.metadata?.lastModified,
+        expectedCards: current?.metadata?.cardCount ?? latestBackup?.cardCount ?? actualCards,
+        expectedBoards: current?.metadata?.boardCount ?? latestBackup?.boardCount ?? actualBoards,
+      })
+    } catch (error) {
+      if (!signal?.aborted) toast.error(`无法检查工作区。\n${String(error)}`)
+    } finally {
+      if (!signal?.aborted) setChecking(false)
+    }
+  }, [loadRecentBackups, workspacePath])
+
   useEffect(() => {
-    void loadRecentBackups()
-  }, [loadRecentBackups])
+    const controller = new AbortController()
+    void checkWorkspace(controller.signal)
+    return () => controller.abort()
+  }, [checkWorkspace])
 
   const run = async (action: string, operation: () => Promise<void>) => {
     if (busyAction) return
@@ -104,7 +149,7 @@ export function ExportSettings() {
   }
 
   const prepareWorkspaceForRestore = async () => {
-    await flushActiveSyncEngine()
+    await flushActiveSyncEngine(true)
     await stopActiveSyncEngine()
     cleanupSubscriptions()
   }
@@ -129,14 +174,14 @@ export function ExportSettings() {
       return
     }
     await withBackupAPI(async backup => {
-      await flushActiveSyncEngine()
+      await flushActiveSyncEngine(true)
       const result = await backup.exportCurrent(workspacePath)
       if (!result.success || !result.path) {
         toast.error(describeStage(result))
         return
       }
       setLastExportPath(result.path)
-      toast.success(`完整备份已导出到 ${result.path}`)
+      toast.success([`工作区已导出到 ${result.path}`, result.message].filter(Boolean).join('。'))
     })
   })
 
@@ -150,10 +195,10 @@ export function ExportSettings() {
     setPendingImport(result.summary)
   }))
 
-  const finishRestore = async (result: BackupOperationResult) => {
+  const finishRestore = async (result: BackupOperationResult, skipValidation = false) => {
     let reloadError: unknown
     try {
-      await reloadWorkspaceAfterRestore()
+      await reloadWorkspaceAfterRestore(skipValidation)
     } catch (error) {
       reloadError = error
     }
@@ -175,17 +220,17 @@ export function ExportSettings() {
 
     setPendingImport(null)
     await loadRecentBackups()
-    toast.success('备份已恢复，工作区重新加载完成')
+    toast.success(result.message || '备份已恢复，工作区重新加载完成')
   }
 
-  const restoreAndReload = async (operation: () => Promise<BackupOperationResult>) => {
+  const restoreAndReload = async (operation: () => Promise<BackupOperationResult>, skipValidation = false) => {
     await prepareWorkspaceForRestore()
     try {
-      await finishRestore(await operation())
+      await finishRestore(await operation(), skipValidation)
     } catch (error) {
       // IPC can reject before a structured result is returned. Restart the
       // workspace so stopping the sync engine never leaves the app inert.
-      await reloadWorkspaceAfterRestore().catch(() => undefined)
+      await reloadWorkspaceAfterRestore(skipValidation).catch(() => undefined)
       throw error
     }
   }
@@ -213,7 +258,7 @@ export function ExportSettings() {
         return
       }
       setLastExportPath(result.path)
-      toast.success(`备份已导出到 ${result.path}`)
+      toast.success([`备份已导出到 ${result.path}`, result.message].filter(Boolean).join('。'))
     })
   })
 
@@ -228,8 +273,41 @@ export function ExportSettings() {
     })
   })
 
+  const resolveComparison = (choice: 'backup' | 'repair' | 'continue' | 'cancel') => {
+    if (busyAction || !comparison) return
+    const snapshot = comparison.latestBackup
+    setComparison(null)
+    if (!workspacePath || choice === 'cancel' || choice === 'continue') return
+    void run(choice, () => withBackupAPI(async api => {
+      if (choice === 'backup') {
+        if (!snapshot) throw new Error('备份不可用，请重新检查')
+        return restoreAndReload(() => api.restoreRecent(workspacePath, snapshot.timestamp))
+      }
+      const repair = api.repair
+      if (!repair) throw new Error('请重启桌面客户端后重试')
+      await restoreAndReload(() => repair(workspacePath), true)
+    }))
+  }
+
+  if (checking) return <p role="status" className="text-sm text-fg-secondary">正在比对工作区与最近备份…</p>
   return (
     <>
+      {comparison && (
+        <WorkspaceConflictDialog
+          mode="settings"
+          conflict={comparison}
+          latestBackup={comparison.latestBackup}
+          onChoice={resolveComparison}
+          onRepair={() => resolveComparison('repair')}
+          busy={!!busyAction}
+        />
+      )}
+      <SettingGroup title="工作区修复">
+        <Button variant="secondary" disabled={!!busyAction || !workspacePath}
+          onClick={() => void checkWorkspace()}>
+          {busyAction === 'repair' ? '正在修复…' : '检查并修复工作区'}
+        </Button>
+      </SettingGroup>
       <SettingGroup title="导入与导出">
         <div className="space-y-3 py-2.5">
           <div className="flex gap-2">
@@ -241,7 +319,7 @@ export function ExportSettings() {
             </Button>
           </div>
           <p className="text-xs text-fg-tertiary">
-            导出会在“下载/Abase Backups”中创建完整备份。导入会先创建当前工作区的安全备份，再替换卡片、画板、回收站、媒体和元数据。
+            导出到“下载/Abase Backups”，包含可用模型。恢复前自动备份当前工作区。
           </p>
           {lastExportPath && (
             <div className="flex items-center justify-between gap-3 rounded-md border border-line-default bg-surface-card px-3 py-2 text-xs">
@@ -272,6 +350,7 @@ export function ExportSettings() {
           )}
         </div>
       </SettingGroup>
+
 
       <SettingGroup title="最近的自动备份">
         <div className="flex justify-end py-2">

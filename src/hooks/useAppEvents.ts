@@ -12,7 +12,7 @@ interface UseAppEventsOptions {
 export function useAppEvents({ dataReady, setShowWorkspacePicker }: UseAppEventsOptions) {
   const currentWorkspace = useWorkspaceStore(s => s.currentWorkspace)
 
-  // Dismiss splash when dataReady (splash handles its own 2s min display time)
+  // 首屏提交后即可交互，淡出动画不拦截点击。
   useEffect(() => {
     if (!dataReady) return
     const dismiss = (window as any).__dismissSplash
@@ -85,18 +85,19 @@ export function useAppEvents({ dataReady, setShowWorkspacePicker }: UseAppEvents
   // 再 flush 引擎；只 flush 会漏掉“节点/边已改动但尚未排盘”的窗口。
   useEffect(() => {
     const syncFlush = async () => {
+      emit('flush-card-editors', undefined)
       emit('save-current-board', undefined)
       const workspacePath = localStorage.getItem('hepta-last-workspace-path')
       if (workspacePath) await auditWorkspaceHealth(workspacePath, 'flush-before-close-before')
       const engine = (window as any).__activeSyncEngine
-      if (engine?.flushAll) {
-        await engine.flushAll()
-      }
+      if (engine?.flushForSnapshot) await engine.flushForSnapshot()
+      else if (engine?.flushAll) await engine.flushAll()
       if (workspacePath) await auditWorkspaceHealth(workspacePath, 'flush-before-close-after')
     }
 
     // Quick flush for beforeunload/pagehide (may not complete)
     const quickFlush = () => {
+      emit('flush-card-editors', undefined)
       emit('save-current-board', undefined)
       const workspacePath = localStorage.getItem('hepta-last-workspace-path')
       if (workspacePath) void auditWorkspaceHealth(workspacePath, 'quick-flush-before-unload')

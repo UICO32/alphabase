@@ -54,6 +54,18 @@ afterEach(() => {
 })
 
 describe('TextAnnotationNode 自动编辑', () => {
+  it('旧版带标签的彩色文本直接为正文着色，只保留正文输入框', () => {
+    render(
+      <ReactFlowProvider>
+        <TextNode {...annotationProps()} data={{ content: '', color: 'red', label: '旧标签' }} />
+      </ReactFlowProvider>,
+    )
+    expect(screen.getAllByRole('textbox')).toHaveLength(1)
+    const style = annotationTextarea().parentElement!.style
+    expect(style.color).toMatch(/^rgb\((198, 45, 57|255, 133, 133)\)$/)
+    expect(style.fontWeight).toBe('500')
+  })
+
   it('放置文本后进入编辑态并清理 autoEdit 标记', () => {
     renderAnnotation('anno-1')
 

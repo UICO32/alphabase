@@ -1,3 +1,4 @@
+import { shallow } from 'zustand/vanilla/shallow'
 import type { WorkspaceSyncEngine } from './syncEngine'
 import { useCardStore } from '../stores/cardStore'
 import { useBoardStore } from '../stores/boardStore'
@@ -13,24 +14,24 @@ function buildCurrentMetadata(): WorkspaceMetadata {
 }
 
 export function subscribeCardStore(syncEngine: WorkspaceSyncEngine) {
-  let prevCardsMap = new Map<string, ReturnType<typeof useCardStore.getState>['cards'][string]>(
-    Object.entries(useCardStore.getState().cards)
-  )
-
-  return useCardStore.subscribe((state) => {
-    const currentMap = new Map(Object.entries(state.cards))
+  return useCardStore.subscribe(({ cards }, { cards: previous }) => {
+    if (cards === previous) return
     let cardCountChanged = false
 
-    for (const [id, card] of currentMap) {
-      const prev = prevCardsMap.get(id)
-      if (prev !== card) {
-        syncEngine.scheduleWriteCard(globalCardToCardFile(card))
-        if (!prev) cardCountChanged = true
+    for (const id of Object.keys(cards)) {
+      const card = cards[id]
+      const prev = Object.prototype.hasOwnProperty.call(previous, id) ? previous[id] : undefined
+      if (prev === card) continue
+      // 预览只存在于内存。仅当其余字段也相同时跳过，避免漏掉同时提交的正文或元数据。
+      if (prev && prev.previewHTML !== card.previewHTML) {
+        if (shallow({ ...prev, previewHTML: undefined }, { ...card, previewHTML: undefined })) continue
       }
+      syncEngine.scheduleWriteCard(globalCardToCardFile(card))
+      if (!prev) cardCountChanged = true
     }
 
-    for (const [id] of prevCardsMap) {
-      if (!currentMap.has(id)) {
+    for (const id of Object.keys(previous)) {
+      if (!Object.prototype.hasOwnProperty.call(cards, id)) {
         syncEngine.scheduleDeleteCard(id)
         cardCountChanged = true
       }
@@ -39,8 +40,6 @@ export function subscribeCardStore(syncEngine: WorkspaceSyncEngine) {
     if (cardCountChanged) {
       syncEngine.scheduleWriteMetadata(buildCurrentMetadata())
     }
-
-    prevCardsMap = currentMap
   })
 }
 
@@ -76,12 +75,15 @@ export function subscribeTrashStore(syncEngine: WorkspaceSyncEngine) {
           id: item.id,
           cardId: item.cardId,
           title: item.title,
+          kind: item.kind,
           deletedAt: item.deletedAt,
           expiresAt: item.expiresAt,
           content: item.content,
           color: item.color,
           variant: item.variant,
           createdAt: item.createdAt,
+          updatedAt: item.updatedAt,
+          isProject: item.isProject,
         })
       }
     }

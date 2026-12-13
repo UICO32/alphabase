@@ -197,7 +197,7 @@ test.describe('media paste smoke', () => {
     const node = page.locator('.react-flow__node').first()
     await node.hover()
     await page.getByRole('heading', { name: 'Media Paste Card' }).first().click({ force: true })
-    await node.locator('button.action-icon-btn').nth(3).click({ force: true })
+    await node.getByRole('button', { name: '侧边编辑' }).click()
     await page.waitForSelector('.card-blocknote-editor--editable', { timeout: 10000 })
   }
 

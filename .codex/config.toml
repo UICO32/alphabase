@@ -1,4 +1,7 @@
+tool_output_token_limit = 1000
+
 [mcp_servers.gitnexus]
+enabled = false
 command = "cmd"
 args = [
     "/c",

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkspaceSyncEngine } from './syncEngine'
 
@@ -37,7 +38,12 @@ describe('WorkspaceSyncEngine', () => {
   let engine: WorkspaceSyncEngine
 
   beforeEach(async () => {
-    vi.clearAllMocks()
+    // mockReset 而不只是 clearAllMocks：个别用例会注入阻塞/抛错实现，不能泄漏到后续用例。
+    mockWriteFile.mockReset().mockResolvedValue(undefined)
+    mockDeleteFile.mockReset().mockResolvedValue(undefined)
+    mockExists.mockReset().mockResolvedValue(true)
+    mockMkdir.mockReset().mockResolvedValue(undefined)
+    mockRename.mockReset().mockResolvedValue(undefined)
     engine = new WorkspaceSyncEngine()
     await engine.init('/test-workspace')
   })
@@ -87,6 +93,28 @@ describe('WorkspaceSyncEngine', () => {
   })
 
   describe('scheduleDeleteCard', () => {
+    it.each(['timer', 'flushAll', 'flushNow'])('keeps the last operation per path (%s)', async mode => {
+      vi.useFakeTimers()
+      try {
+        const card = { id: 'a', title: '', color: 'white' as const, content: '[]', createdAt: 1 }
+        engine.scheduleWriteCard(card)
+        engine.scheduleDeleteCard('a')
+        engine.scheduleWriteCard({ ...card, content: 'restored' })
+        engine.scheduleDeleteCard('b')
+        engine.scheduleWriteCard({ ...card, id: 'b' })
+        engine.scheduleDeleteCard('b')
+        if (mode === 'timer') await vi.advanceTimersByTimeAsync(500)
+        if (mode === 'flushNow') engine.flushNow()
+        await engine.flushAll()
+        expect(mockWriteFile).toHaveBeenCalledTimes(1)
+        expect(mockWriteFile).toHaveBeenCalledWith('/test-workspace/cards/a.json.tmp', expect.stringContaining('restored'))
+        expect(mockDeleteFile).toHaveBeenCalledTimes(1)
+        expect(mockDeleteFile).toHaveBeenCalledWith('/test-workspace/cards/b.json')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('deletes cards after debounce', async () => {
       engine.scheduleDeleteCard('card-1')
 
@@ -198,6 +226,38 @@ describe('WorkspaceSyncEngine', () => {
   })
 
   describe('flushAll', () => {
+    it('blocks snapshots on persistent failure and recovers when the disk is writable', async () => {
+      mockRename.mockRejectedValue(new Error('disk full'))
+      engine.scheduleWriteCard({ id: 'a', title: '', color: 'white', content: '[]', createdAt: 1 })
+      await expect(engine.flushForSnapshot()).rejects.toThrow('未写入磁盘')
+      mockRename.mockResolvedValue(undefined)
+      await expect(engine.flushForSnapshot()).resolves.toBeUndefined()
+      expect(mockRename).toHaveBeenCalledTimes(3)
+    })
+    it('retries a transient rename failure inside the same flush', async () => {
+      mockRename.mockRejectedValueOnce(new Error('busy'))
+      engine.scheduleWriteCard({ id: 'a', title: '', color: 'white', content: '[]', createdAt: 1 })
+      await engine.flushAll()
+      expect(mockRename).toHaveBeenCalledTimes(2)
+      await engine.flushAll()
+      expect(mockRename).toHaveBeenCalledTimes(2)
+    })
+
+    it('retains failed writes for the next flush but lets later deletions replace them', async () => {
+      mockRename.mockRejectedValue(new Error('busy'))
+      for (const id of ['a', 'b']) {
+        engine.scheduleWriteCard({ id, title: '', color: 'white', content: '[]', createdAt: 1 })
+      }
+      await engine.flushAll()
+      expect(mockRename).toHaveBeenCalledTimes(4)
+      mockRename.mockClear().mockResolvedValue(undefined)
+      engine.scheduleDeleteCard('b')
+      await engine.flushAll()
+      expect(mockRename).toHaveBeenCalledTimes(1)
+      expect(mockRename).toHaveBeenCalledWith('/test-workspace/cards/a.json.tmp', '/test-workspace/cards/a.json')
+      expect(mockDeleteFile).toHaveBeenCalledWith('/test-workspace/cards/b.json')
+    })
+
     it('flushes every pending write immediately', async () => {
       engine.scheduleWriteCard({
         id: 'c1', title: 'A', color: 'white', content: '[]', createdAt: 1000,
@@ -209,6 +269,77 @@ describe('WorkspaceSyncEngine', () => {
       await engine.flushAll()
 
       expect(mockWriteFile).toHaveBeenCalledTimes(2)
+    })
+
+    it('同一路径的并发写入被串行化，不会争用同一个 .tmp', async () => {
+      // 真实故障：连续新建卡片时 addCard 里的 flushAll 与上一轮 flush 重叠，
+      // 两次写都把内容写进 `_metadata.json.tmp`，先完成的 rename 把临时文件消费掉，
+      // 后到的 rename 报 ENOENT（审计日志里 _metadata.json.tmp 的失败即此）。
+      const events: string[] = []
+      let releaseFirstWrite!: () => void
+      const firstWriteBlocked = new Promise<void>((resolve) => { releaseFirstWrite = resolve })
+      let markFirstWriteStarted!: () => void
+      const firstWriteStarted = new Promise<void>((resolve) => { markFirstWriteStarted = resolve })
+
+      let writeCount = 0
+      mockWriteFile.mockImplementation(async () => {
+        writeCount += 1
+        events.push(`write:${writeCount}`)
+        if (writeCount === 1) {
+          markFirstWriteStarted()
+          await firstWriteBlocked
+        }
+      })
+      mockRename.mockImplementation(async () => {
+        events.push('rename')
+      })
+
+      const metadata = (cardCount: number) => ({ version: 1 as const, cardCount, boardCount: 1, lastModified: 1 })
+
+      engine.scheduleWriteMetadata(metadata(1), 5000)
+      const firstFlush = engine.flushAll()
+      await firstWriteStarted
+
+      engine.scheduleWriteMetadata(metadata(2), 5000)
+      const secondFlush = engine.flushAll()
+      await Promise.resolve()
+
+      // 第二次写必须排在第一次的 rename 之后：串行链未放行前不应再写临时文件
+      expect(events.filter(event => event.startsWith('write:'))).toHaveLength(1)
+      expect(events).not.toContain('rename')
+
+      releaseFirstWrite()
+      await Promise.all([firstFlush, secondFlush])
+
+      expect(events).toEqual(['write:1', 'rename', 'write:2', 'rename'])
+      const metadataWrites = mockWriteFile.mock.calls.map(call => JSON.parse(String(call[1])))
+      expect(metadataWrites.map(data => data.cardCount)).toEqual([1, 2])
+      expect(mockRename).toHaveBeenCalledTimes(2)
+    })
+
+    it('会等待 flush 之前已经开始的写入落盘', async () => {
+      let releaseWrite!: () => void
+      const writeBlocked = new Promise<void>((resolve) => { releaseWrite = resolve })
+      let markWriteStarted!: () => void
+      const writeStarted = new Promise<void>((resolve) => { markWriteStarted = resolve })
+
+      mockWriteFile.mockImplementation(async () => {
+        markWriteStarted()
+        await writeBlocked
+      })
+
+      engine.scheduleWriteMetadata({ version: 1, cardCount: 1, boardCount: 1, lastModified: 1 }, 0)
+      await writeStarted
+
+      let settled = false
+      const flush = engine.flushAll().then(() => { settled = true })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(settled).toBe(false)
+
+      releaseWrite()
+      await flush
+      expect(settled).toBe(true)
+      expect(mockRename).toHaveBeenCalledTimes(1)
     })
   })
 

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import DOMPurify from 'dompurify'
 import { renderBlocksToHTML } from './renderBlocks'
 
@@ -42,5 +42,23 @@ describe('preview pipeline fixes', () => {
     console.log('=== CHECKLIST SANITIZED (with type) ===')
     console.log(out)
     expect(out).toContain('<input type="checkbox"')
+  })
+
+  it('普通内容的预览生成不做 DOM 往返，只在命中兜底缺口时才解析', () => {
+    const parseSpy = vi.spyOn(DOMParser.prototype, 'parseFromString')
+    try {
+      parseSpy.mockClear()
+      const plain = renderBlocksToHTML(JSON.stringify([
+        { type: 'paragraph', props: { textAlignment: 'left' }, content: [{ type: 'text', text: '普通段落', styles: {} }], children: [] },
+      ]))
+      expect(plain).toContain('普通段落')
+      expect(parseSpy).not.toHaveBeenCalled()
+
+      // 命中自定义行内内容/非预设颜色时仍然需要 DOM 往返兜底
+      renderBlocksToHTML(EMPTY_TAG)
+      expect(parseSpy).toHaveBeenCalled()
+    } finally {
+      parseSpy.mockRestore()
+    }
   })
 })

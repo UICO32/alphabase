@@ -58,10 +58,12 @@ __pycache__/
 .worktrees/
 
 # AI / tooling artifacts
-.claude/
+**/.claude/*
+!/.claude/settings.json
 .codegraph/
 .cursor/
 AGENTS.md
+!/AGENTS.md
 
 # ONNX model files (large binaries)
 *.onnx
@@ -85,7 +87,6 @@ package-lock.json
 # Media (user data)
 .alphabase/
 abase*/
-.claude/settings.local.json
 
 # Reasonix agent session data
 .reasonix/

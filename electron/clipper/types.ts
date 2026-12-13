@@ -30,26 +30,3 @@ export interface ClipErrorBody {
 export type Platform = 'xiaohongshu' | 'wechat' | 'generic'
   | 'twitter' | 'bilibili' | 'youtube' | 'xiaoyuzhou'
 
-export interface AgentReachBrowseRequest {
-  platform: 'twitter' | 'bilibili' | 'youtube' | 'xiaohongshu'
-  action: 'search' | 'hot' | 'rank' | 'trending'
-  query?: string
-  limit?: number
-  workspacePath?: string
-}
-
-export interface AgentReachBrowseItem {
-  id: string
-  title: string
-  author?: string
-  url: string
-  thumbnail?: string
-  description?: string
-  stats?: Record<string, string | number>
-  duration?: string
-}
-
-export interface AgentReachBrowseResult {
-  items: AgentReachBrowseItem[]
-  hasMore: boolean
-}

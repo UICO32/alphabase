@@ -42,7 +42,7 @@ export const useBoardStore = create<BoardStore>()(
           boards: state.boards.map((b) => (b.id === id ? { ...b, ...props } : b)),
         })),
 
-      deleteBoard: (id) =>
+      deleteBoard: (id) => {
         set((state) => {
           const { [id]: _, ...rest } = state.boardData
           return {
@@ -50,7 +50,11 @@ export const useBoardStore = create<BoardStore>()(
             activeBoardId: state.activeBoardId === id ? null : state.activeBoardId,
             boardData: rest,
           }
-        }),
+        })
+        // 立即刷新清单与元数据，保证马上重载时删除仍然生效；
+        // 画板快照文件保留，直接删画板不等于彻底删除。
+        flushActiveSyncEngine()
+      },
 
       setActiveBoard: (id) => set({ activeBoardId: id }),
       setLoaded: (loaded) => set({ isLoaded: loaded }),

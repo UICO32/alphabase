@@ -1,19 +1,16 @@
 import { useCallback, useRef } from 'react'
 import { type Node } from '@xyflow/react'
 import { useCardStore } from '../stores/cardStore'
-import type { GlobalCard } from '../stores/cardStore'
 import { useViewStore } from '../stores/viewStore'
 import { DEFAULT_CARD_WIDTH, DEFAULT_CARD_HEIGHT, DEFAULT_CARD_CONTENT } from '../types/card'
 
 interface UseCanvasDoubleClickOptions {
-  nodes: Node[]
   setNodes: (nodes: Node[] | ((prev: Node[]) => Node[])) => void
   reactFlowInstance: React.RefObject<import('@xyflow/react').ReactFlowInstance | null>
-  recordCurrentState: (deletedCardsContent?: Record<string, GlobalCard>) => void
-  snapshotNow: (deletedCardsContent?: Record<string, GlobalCard>) => void
+  snapshotNow: () => void
 }
 
-export function useCanvasDoubleClick({ nodes, setNodes, reactFlowInstance, recordCurrentState, snapshotNow }: UseCanvasDoubleClickOptions) {
+export function useCanvasDoubleClick({ setNodes, reactFlowInstance, snapshotNow }: UseCanvasDoubleClickOptions) {
   const addCard = useCardStore((s) => s.addCard)
 
   // Track whether the last mousedown was on a card/frame — if so, the dblclick
@@ -55,17 +52,15 @@ export function useCanvasDoubleClick({ nodes, setNodes, reactFlowInstance, recor
         id: cardId,
         type: 'card',
         position,
+        // 首次测量前 React Flow 会隐藏尺寸未知的节点，隐藏时 focus() 无效。
+        initialWidth: DEFAULT_CARD_WIDTH,
+        initialHeight: DEFAULT_CARD_HEIGHT,
         data: { cardId, color, width: DEFAULT_CARD_WIDTH, height: DEFAULT_CARD_HEIGHT },
       },
     ])
 
-    useViewStore.getState().setAutoEditCardId(cardId)
-    useViewStore.getState().setEditingCardId(cardId)
-
-    setTimeout(() => {
-      recordCurrentState()
-    }, 0)
-  }, [nodes, setNodes, addCard, reactFlowInstance, recordCurrentState, snapshotNow])
+    useViewStore.getState().beginCanvasEdit(cardId, true)
+  }, [setNodes, addCard, reactFlowInstance, snapshotNow])
 
   return { handleDoubleClick, handleMouseDown }
 }

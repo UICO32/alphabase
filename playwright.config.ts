@@ -25,11 +25,7 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] },
       // Electron 专用 spec 由 electron-e2e job（windows）单独运行；
       // chromium 浏览器环境跑它们会因 electron 二进制缺失而误报失败。
-      // blocknote-dnd 断言 BlockNote SideMenu 拖拽手柄，而应用自 2026-05-25
-      // 起刻意禁用 sideMenu（用自定义 CardFormattingToolbar 替代），断言已过期。
-      testIgnore: runElectronE2E
-        ? ['**/blocknote-dnd.spec.ts']
-        : ['**/electron-*.spec.ts', '**/blocknote-dnd.spec.ts'],
+      testIgnore: runElectronE2E ? [] : ['**/electron-*.spec.ts'],
     },
   ],
   webServer: {

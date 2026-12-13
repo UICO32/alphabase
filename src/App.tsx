@@ -15,14 +15,13 @@ import { useTrashStore } from './stores/trashStore'
 import { useWorkspaceStore } from './stores/workspaceStore'
 import { emit } from './stores/eventBus'
 import { useEvent } from './hooks/useEvent'
-import { flushActiveSyncEngine, stopActiveSyncEngine } from './sync/syncEngineRef'
+import { flushActiveSyncEngine, getActiveSyncEngine, stopActiveSyncEngine } from './sync/syncEngineRef'
 import { cleanupSubscriptions } from './sync/subscriptionManager'
 import { enqueueWorkspaceSwitch, isCurrentWorkspaceRun } from './sync/workspaceSwitchController'
 import { useWorkspaceDataLoader } from './hooks/useWorkspaceDataLoader'
 import { notifyError } from './utils/notify'
 import { useAppDialogs } from './hooks/useAppDialogs'
 import { useAppEvents } from './hooks/useAppEvents'
-import { preloadCardEditor } from './components/editor/cardEditorLoader'
 import { LazyCardLibraryView } from './components/ui/lazyCardLibraryView'
 import { setupAIListeners } from './stores/aiStore'
 import { useWorkspaceLayout } from './hooks/useWorkspaceLayout'
@@ -53,7 +52,7 @@ function App() {
     showWorkspacePicker, setShowWorkspacePicker,
     showClipUrlBar, setShowClipUrlBar,
   } = useAppDialogs()
-  const { dataReady, conflict, hasBackup, latestBackupSummary, handleConflictChoice, loadError, retry } = useWorkspaceDataLoader()
+  const { dataReady, conflict, latestBackupSummary, workspacePath, handleConflictChoice, loadError, repair } = useWorkspaceDataLoader()
 
   useAppEvents({ dataReady, setShowWorkspacePicker })
 
@@ -67,12 +66,19 @@ function App() {
   // 上一次切换未完成时再次选择工作区，旧流程必须停下，不能把旧工作区的挂起写入带到新工作区。
   useEvent('workspace-changed', (detail) => {
     void enqueueWorkspaceSwitch(async (run) => {
-      emit('save-current-board', undefined)
-
-      await new Promise(r => setTimeout(r, 50))
-      if (!isCurrentWorkspaceRun(run)) return
-
-      await flushActiveSyncEngine()
+      try {
+        await flushActiveSyncEngine(true)
+      } catch (error) {
+        const path = getActiveSyncEngine()?.getWorkspacePath()
+        if (path && isCurrentWorkspaceRun(run)) {
+          localStorage.setItem('hepta-last-workspace-path', path)
+          const store = useWorkspaceStore.getState()
+          store.setCurrentWorkspace(store.recentWorkspaces.find(ws => ws.path === path)
+            ?? { path, name: path.split(/[\\/]/).pop() || path, lastOpened: Date.now() })
+        }
+        notifyError(`当前改动未保存，已停止切换工作区。\n${String(error)}`)
+        return
+      }
       if (!isCurrentWorkspaceRun(run)) return
 
       cleanupSubscriptions()
@@ -178,7 +184,6 @@ function App() {
 
   useEffect(() => {
     if (!dataReady) return
-    preloadCardEditor()
     // Delay topography prefetch so it doesn't compete with initial canvas render
     const timer = setTimeout(() => {
       import('./components/topography/useClusterData').then(m => m.prefetchTopography())
@@ -186,35 +191,30 @@ function App() {
     return () => clearTimeout(timer)
   }, [dataReady])
 
+  // 加载失败时不会触发 data-ready，启动遮罩也必须放行修复按钮。
+  useEffect(() => {
+    if (loadError) (window as Window & { __dismissSplash?: () => void }).__dismissSplash?.()
+  }, [loadError])
+
   if (!dataReady) {
     if (!loadError) return null
     return (
       <ErrorBoundary>
-        <div className="flex h-full w-full items-center justify-center bg-surface-app p-6">
-          <div className="w-full max-w-md rounded-2xl border border-line-default bg-surface-card p-6">
-            <h1 className="text-base font-semibold text-fg-primary">工作区加载失败</h1>
-            <p className="mt-2 break-words text-sm text-fg-secondary">{loadError}</p>
-            <p className="mt-2 text-xs text-fg-tertiary">数据文件仍保留在原目录，没有被删除或覆盖。</p>
-            <div className="mt-5 flex gap-2">
-              <button
-                onClick={() => setShowWorkspacePicker(true)}
-                className="rounded-lg bg-brand px-4 py-2 text-sm font-medium text-fg-inverse transition-colors hover:bg-brand-hover"
-              >
-                选择工作区
-              </button>
-              <button
-                onClick={retry}
-                className="rounded-lg border border-line-default px-4 py-2 text-sm text-fg-secondary transition-colors hover:bg-surface-card"
-              >
-                重试
-              </button>
-            </div>
-            {showWorkspacePicker && (
-              <Suspense fallback={null}>
-                <WorkspacePicker onClose={() => setShowWorkspacePicker(false)} />
-              </Suspense>
-            )}
-          </div>
+        <div className="h-full w-full bg-surface-app">
+          <Suspense fallback={null}>
+            <WorkspaceConflictDialog
+              loadError={loadError}
+              workspacePath={workspacePath}
+              onChoice={handleConflictChoice}
+              onRepair={repair}
+              onPick={() => setShowWorkspacePicker(true)}
+            />
+          </Suspense>
+          {showWorkspacePicker && (
+            <Suspense fallback={null}>
+              <WorkspacePicker onClose={() => setShowWorkspacePicker(false)} />
+            </Suspense>
+          )}
         </div>
       </ErrorBoundary>
     )
@@ -291,7 +291,6 @@ function App() {
           onClipUrl={() => setShowClipUrlBar(true)}
           showTopography={showTopography}
           onToggleTopography={() => setShowTopography(v => !v)}
-          onOpenRightPanel={() => workspaceLayout.openPanel('right')}
         />
       )}
 
@@ -308,9 +307,12 @@ function App() {
         <Suspense fallback={null}>
           <WorkspaceConflictDialog
             conflict={conflict}
-            hasBackup={hasBackup}
             latestBackup={latestBackupSummary}
+            checkingBackup={latestBackupSummary === undefined}
+            workspacePath={workspacePath}
             onChoice={handleConflictChoice}
+            onRepair={repair}
+            onPick={() => setShowWorkspacePicker(true)}
           />
         </Suspense>
       )}

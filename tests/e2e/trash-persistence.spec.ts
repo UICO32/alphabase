@@ -155,4 +155,71 @@ test.describe('卡片删除与回收站数据持久化', () => {
     expect(testResult.cardGone).toBe(true)
     expect(testResult.trashGone).toBe(true)
   })
+
+  test('取消清空保留回收站，确认后仅永久删除已回收卡片', async ({ page }) => {
+    await page.goto('/')
+    await setupDemoMode(page)
+
+    const deletedTitles = ['清空测试卡片甲', '清空测试卡片乙']
+    const normalTitle = '清空测试保留卡片'
+    const { deletedIds, normalId } = await page.evaluate(({ deletedTitles, normalTitle }) => {
+      const api = window.alphabaseAPI
+      const createCard = (title: string) => {
+        const result = api.cards.create({ title, content: '[]' })
+        if (!result.success || !result.data) throw new Error(result.error)
+        return result.data.id
+      }
+
+      const deletedIds = deletedTitles.map(createCard)
+      const normalId = createCard(normalTitle)
+      for (const cardId of deletedIds) {
+        const result = api.cards.softDelete(cardId)
+        if (!result.success) throw new Error(result.error)
+      }
+      return { deletedIds, normalId }
+    }, { deletedTitles, normalTitle })
+
+    const readCardAndTrashState = () => page.evaluate(({ deletedIds, normalId }) => {
+      const api = window.alphabaseAPI
+      const trash = api.trash.list()
+      if (!trash.success || !trash.data) throw new Error(trash.error)
+      return {
+        trashedCards: deletedIds.map(id => {
+          const card = api.cards.get(id).data
+          return card ? Boolean(card.deletedAt) : null
+        }),
+        trashRecordIds: trash.data.map(item => item.cardId),
+        normalCardTitle: api.cards.get(normalId).data?.title,
+      }
+    }, { deletedIds, normalId })
+
+    const openSidebar = page.getByRole('button', { name: '打开左侧面板' })
+    if (await openSidebar.isVisible()) await openSidebar.click()
+    await page.getByRole('button', { name: '回收站', exact: true }).click()
+    const trashPanel = page.getByRole('dialog', { name: '回收站' })
+    for (const title of deletedTitles) await expect(trashPanel.getByText(title)).toBeVisible()
+
+    const clearTrash = trashPanel.getByRole('button', { name: '清空回收站' })
+    await Promise.all([
+      page.waitForEvent('dialog').then(dialog => dialog.dismiss()),
+      clearTrash.click(),
+    ])
+    for (const title of deletedTitles) await expect(trashPanel.getByText(title)).toBeVisible()
+    const afterCancel = await readCardAndTrashState()
+    expect(afterCancel.trashedCards).toEqual([true, true])
+    expect(afterCancel.trashRecordIds).toEqual(expect.arrayContaining(deletedIds))
+    expect(afterCancel.normalCardTitle).toBe(normalTitle)
+
+    await Promise.all([
+      page.waitForEvent('dialog').then(dialog => dialog.accept()),
+      clearTrash.click(),
+    ])
+    await expect(trashPanel.getByText('回收站为空')).toBeVisible()
+    await expect(clearTrash).toBeHidden()
+    await expect.poll(readCardAndTrashState).toEqual({
+      trashedCards: [null, null],
+      trashRecordIds: [],
+      normalCardTitle: normalTitle,
+    })
+  })
 })

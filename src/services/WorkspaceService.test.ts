@@ -52,6 +52,25 @@ function svc() {
   return s
 }
 
+it('blocks loading after an interrupted write before a new save can replace the temporary file', async () => {
+  mockExists.mockResolvedValue(true)
+  mockReadDirFiles.mockResolvedValue(null)
+  mockReaddir.mockResolvedValue(['a.json.tmp'])
+  await expect(svc().loadAllCards()).rejects.toThrow('cards/a.json.tmp')
+})
+
+it('rejects partial card batches before installing a smaller store', async () => {
+  mockExists.mockResolvedValue(true)
+  mockReadDirFiles.mockResolvedValue({ 'a.json': '{"id":"a","content":"[]"}', 'b.json': '{' })
+  await expect(svc().loadAllCards()).rejects.toThrow('cards/b.json')
+})
+
+it('never turns an unknown board version into an empty v2 snapshot', async () => {
+  mockExists.mockResolvedValue(true)
+  mockReadDirFiles.mockResolvedValue({ 'b.json': '{"version":1,"shapes":[{}]}' })
+  await expect(svc().loadAllBoards()).rejects.toThrow('boards/b.json')
+})
+
 describe('WorkspaceService.repairConsistency — catastrophic loss recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -132,7 +151,7 @@ describe('WorkspaceService.repairConsistency — catastrophic loss recovery', ()
     expect(result.repaired).toBe(false)
   })
 
-  it('falls back to pruning logic when backup restore fails, and reports the failure', async () => {
+  it('retains the manifest and reports the failure if restore fails', async () => {
     // Arrange: manifest claims boards, disk empty, but restore fails
     mockExists.mockImplementation(async (p: string) => {
       if (p === `${WORKSPACE}/boards/_manifest.json`) return true
@@ -154,12 +173,13 @@ describe('WorkspaceService.repairConsistency — catastrophic loss recovery', ()
     const result = await svc().repairConsistency()
 
     expect(mockRestoreFromBackup).toHaveBeenCalled()
-    expect(result.repaired).toBe(true)
+    expect(result.repaired).toBe(false)
+    expect(mockWriteJSON).not.toHaveBeenCalled()
     // Should report that restore was attempted but failed
     expect(result.actions.some(a => a.toLowerCase().includes('fail') || a.toLowerCase().includes('restore'))).toBe(true)
   })
 
-  it('does not restore when no backups exist, prunes instead', async () => {
+  it('preserves missing board references when no backups exist', async () => {
     mockExists.mockImplementation(async (p: string) => {
       if (p.startsWith(`${WORKSPACE}/boards/b`)) return false // board file missing
       return true
@@ -176,13 +196,12 @@ describe('WorkspaceService.repairConsistency — catastrophic loss recovery', ()
     const result = await svc().repairConsistency()
 
     expect(mockRestoreFromBackup).not.toHaveBeenCalled()
-    // Falls back to pruning the missing board
-    expect(result.repaired).toBe(true)
+    expect(result.repaired).toBe(false)
     const wrotePrunedManifest = mockWriteJSON.mock.calls.some(
       ([path, data]) =>
         path === `${WORKSPACE}/boards/_manifest.json` &&
         (data as BoardManifest).boards.length === 0
     )
-    expect(wrotePrunedManifest).toBe(true)
+    expect(wrotePrunedManifest).toBe(false)
   })
 })

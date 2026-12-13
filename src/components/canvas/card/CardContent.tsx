@@ -20,7 +20,7 @@ interface CardContentProps {
   onUserInput?: () => void
   onFocus?: () => void
   onBlur: () => void
-  onBeforeEditorReveal?: () => void
+  onCanvasMount?: () => void
   editorRef: React.Ref<BlockNoteEditorHandle>
   textColor: string
   onNavigateToCard?: (cardId: string) => void
@@ -38,7 +38,7 @@ export const CardContent = memo(function CardContent({
   onUserInput,
   onFocus,
   onBlur,
-  onBeforeEditorReveal,
+  onCanvasMount,
   editorRef,
   textColor,
   onNavigateToCard,
@@ -49,74 +49,64 @@ export const CardContent = memo(function CardContent({
   const card = useCardStore(s => s.cards[cardId])
   const isWebMode = card?.viewMode === 'web' && !!card?.sourceUrl
 
-  const sanitizedHTML = useMemo(() => {
-    // 编辑态由 CardEditorEntry 负责渲染（preview 层只短暂显示于挂载阶段），
-    // 这里无需再为整卡做 renderBlocksToHTML + DOMPurify——打字落盘每 400ms
-    // 一次，大卡片可省 5-15ms 的同步转换。
-    if (isEditing) return ''
-    // Use store's lazy getPreviewHTML — generates on first access, caches after
-    const raw = previewHTML || useCardStore.getState().getPreviewHTML(cardId) || '<span style="opacity:0.5">双击编辑...</span>'
-    return DOMPurify.sanitize(raw, { ALLOWED_URI_REGEXP: /^(?:(?:hepta-media|https?|mailto|tel|data):|[^a-zA-Z]|[^a-zA-Z]javascript:)/i, ADD_URI_SAFE_ATTR: ['type'] })
-  }, [previewHTML, cardId, content, isEditing])
-
   return (
     <div
-      className="pb-3"
+      className="card-body min-h-0 flex-1 pb-4"
       style={{
-        height: 'calc(100% - 28px)',
         color: textColor,
         cursor: isEditing ? 'text' : undefined,
         overflow: isEditing ? 'visible' : 'hidden',
       }}
       onWheelCapture={canScroll ? (e) => e.stopPropagation() : undefined}
     >
-      {isEditing ? (
-        <div
-          className="h-full overflow-y-auto px-6"
-          style={{ fontSize: '13px', lineHeight: '1.5' }}
-        >
-          <CardEditorEntry
-            entryKey={cardId}
-            cardId={cardId}
-            content={content}
-            previewHTML={previewHTML}
-            editorRef={editorRef}
-            onBeforeReveal={onBeforeEditorReveal}
-            onChange={onChange}
-            onUserInput={onUserInput}
-            onFocus={onFocus}
-            onBlur={onBlur}
-            theme={isDarkMode ? 'dark' : 'light'}
-            editable
-            enforceInitialHeading={enforceInitialHeading}
-            onNavigateToCard={onNavigateToCard}
-            onTagClick={onTagClick}
-          />
-        </div>
-      ) : isWebMode && card?.sourceUrl ? (
+      {!isEditing && isWebMode && card?.sourceUrl ? (
         <CardWebPreview cardId={cardId} sourceUrl={card.sourceUrl} />
       ) : (
-        <div className="h-full overflow-y-auto px-6" style={{ fontSize: '13px', lineHeight: '1.5' }}>
-          <div
-            className="bn-editor bn-default-styles card-preview-native card-preview-content"
-            style={{ wordBreak: 'break-word', whiteSpace: 'break-spaces' }}
-            dangerouslySetInnerHTML={{ __html: sanitizedHTML }}
-            onClickCapture={(e) => {
-              const anchor = (e.target as HTMLElement).closest('a')
-              if (anchor && anchor.href && (anchor.href.startsWith('http://') || anchor.href.startsWith('https://'))) {
-                e.preventDefault()
-                e.stopPropagation()
-                const viewState = useViewStore.getState()
-                if (!viewState.editingCardId) {
-                  viewState.setEditingCardId(cardId)
-                }
-                useLibraryStore.getState().setWebviewUrl(anchor.href, cardId)
-              }
-            }}
-          />
+        <div className="card-body-text h-full overflow-y-auto px-4" style={{ fontSize: '13px', lineHeight: '1.5' }}>
+          {isEditing ? (
+            <CardEditorEntry
+              entryKey={cardId}
+              cardId={cardId}
+              content={content}
+              editorRef={editorRef}
+              onCanvasMount={onCanvasMount}
+              onChange={onChange}
+              onUserInput={onUserInput}
+              onFocus={onFocus}
+              onBlur={onBlur}
+              theme={isDarkMode ? 'dark' : 'light'}
+              enforceInitialHeading={enforceInitialHeading}
+              onNavigateToCard={onNavigateToCard}
+              onTagClick={onTagClick}
+            />
+          ) : (
+            <CardPreview cardId={cardId} content={content} previewHTML={previewHTML} />
+          )}
         </div>
       )}
     </div>
+  )
+})
+
+const CardPreview = memo(function CardPreview({ cardId, previewHTML }: Pick<CardContentProps, 'cardId' | 'previewHTML' | 'content'>) {
+  const raw = previewHTML || useCardStore.getState().getPreviewHTML(cardId) || '<span style="opacity:0.5">点击编辑...</span>'
+  const sanitizedHTML = useMemo(() => DOMPurify.sanitize(raw, { ALLOWED_URI_REGEXP: /^(?:(?:hepta-media|https?|mailto|tel|data):|[^a-zA-Z]|[^a-zA-Z]javascript:)/i, ADD_URI_SAFE_ATTR: ['type'] }), [raw])
+  return (
+    <div
+      className="bn-editor bn-default-styles card-preview-native card-preview-content"
+      style={{ wordBreak: 'break-word', whiteSpace: 'break-spaces' }}
+      dangerouslySetInnerHTML={{ __html: sanitizedHTML }}
+      onClickCapture={(e) => {
+        const anchor = (e.target as HTMLElement).closest('a')
+        if (anchor && (anchor.href.startsWith('http://') || anchor.href.startsWith('https://'))) {
+          e.preventDefault()
+          e.stopPropagation()
+          const viewState = useViewStore.getState()
+          if (!viewState.editingCardId) viewState.setEditingCardId(cardId)
+          useLibraryStore.getState().setWebviewUrl(anchor.href, cardId)
+        }
+      }}
+    />
   )
 })
 
@@ -139,8 +129,7 @@ function CardWebPreview({ cardId, sourceUrl }: { cardId: string; sourceUrl: stri
 
   return (
     <div
-      className="h-full w-full flex items-center justify-center overflow-hidden relative cursor-pointer"
-      style={{ padding: 4 }}
+      className="relative mx-4 flex h-full items-center justify-center overflow-hidden rounded-lg cursor-pointer"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onClick={openInRightPanel}

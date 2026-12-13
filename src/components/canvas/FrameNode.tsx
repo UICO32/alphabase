@@ -2,7 +2,7 @@ import { memo, useState, useCallback, useEffect, useMemo, useRef, useSyncExterna
 import { type NodeProps, type Node, useReactFlow } from '@xyflow/react'
 import { createPortal } from 'react-dom'
 import { ChevronDown } from 'lucide-react'
-import { computeLayout, saveCardSnapshots, saveFrameSnapshot, restoreOrComputePositions, restoreFrameDimensions, updateSingleCardSnapshot, type FrameLayout, type KanbanColumn, KANBAN_CARD_HEIGHT } from './utils/frameLayouts'
+import { computeLayout, normalizeFrameLayout, saveCardSnapshots, saveFrameSnapshot, restoreOrComputePositions, restoreFrameDimensions, updateSingleCardSnapshot, type FrameLayout, type KanbanColumn, KANBAN_CARD_HEIGHT } from './utils/frameLayouts'
 import { computeResize, type ResizeDir } from './utils/frameResize'
 import type { CardNodeData } from '../../types/card'
 import { kanbanDragPreview } from './utils/kanbanDragPreview'
@@ -52,7 +52,6 @@ const TITLE_MAX_WIDTH = 480
 
 const LAYOUT_OPTIONS: { value: FrameLayout; label: string }[] = [
   { value: 'free', label: '自由画布' },
-  { value: 'bento', label: 'Bento' },
   { value: 'kanban', label: '看板' },
 ]
 
@@ -88,7 +87,7 @@ export const FrameNode = memo(({ id, data, selected, positionAbsoluteX, position
   const [showLayoutMenu, setShowLayoutMenu] = useState(false)
   const [layoutMenuPos, setLayoutMenuPos] = useState<{ x: number; y: number } | null>(null)
 
-  const currentLayout = data.layout ?? 'free'
+  const currentLayout = normalizeFrameLayout(data.layout)
   const frameColor = data.color ?? '#6366f1'
 
   useEffect(() => {
@@ -165,7 +164,7 @@ export const FrameNode = memo(({ id, data, selected, positionAbsoluteX, position
         const frameNode = nds.find((n) => n.id === id)
         if (!frameNode) return nds
 
-        const currentLayout = (frameNode.data as FrameNodeData).layout ?? 'free'
+        const currentLayout = normalizeFrameLayout((frameNode.data as FrameNodeData).layout)
 
         const children = nds.filter((n) => {
           const nd = n.data as Record<string, unknown>
@@ -302,7 +301,7 @@ export const FrameNode = memo(({ id, data, selected, positionAbsoluteX, position
             return next
           }
 
-          // kanban / bento: re-layout children to fit new dimensions
+          // 自动布局（看板）：尺寸变化后重排子卡
           const children = nds.filter((n) => (n.data as Record<string, unknown>).frameId === id)
           const result = computeLayout(updatedFrame, children, frameLayout)
           return nds.map((n) => {

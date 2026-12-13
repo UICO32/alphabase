@@ -75,7 +75,7 @@ interface MultiSelectionScalerProps {
   /** 缩放开始（记录撤销前快照） */
   onScaleStart: () => void
   /** 缩放结束（记录撤销后快照） */
-  onScaleEnd: () => void
+  onScaleEnd?: () => void
 }
 
 interface DragState {
@@ -193,7 +193,7 @@ export const MultiSelectionScaler = memo(function MultiSelectionScaler({
     if (!dragRef.current) return
     dragRef.current = null
     setDragging(false)
-    onScaleEnd()
+    onScaleEnd?.()
   }, [onScaleEnd])
 
   // early return 放在所有 hooks 之后（单节点用各自的 NodeResizer）

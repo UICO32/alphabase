@@ -1,11 +1,14 @@
-import { useEffect, useRef, useCallback, forwardRef, useImperativeHandle, type ForwardedRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useCallback, forwardRef, useImperativeHandle, type ForwardedRef } from 'react'
 import { dropCursor } from '@tiptap/pm/dropcursor'
-import { TextSelection, EditorState } from '@tiptap/pm/state'
-import { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { TextSelection } from '@tiptap/pm/state'
+import { Fragment, type Slice } from '@tiptap/pm/model'
+import type { EditorView } from '@tiptap/pm/view'
 import { undoDepth, redoDepth } from 'prosemirror-history'
+import { on } from '../../stores/eventBus'
+import { clearProseMirrorSuppression } from './utils/editorHandleRegistry'
 import { useCreateBlockNote } from '@blocknote/react'
 import { BlockNoteView } from '@blocknote/mantine'
-import type { PartialBlock } from '@blocknote/core'
+import { blockToNode, type PartialBlock } from '@blocknote/core'
 import './card-blocknote-editor.css'
 import { ImageToolbar } from './ImageToolbar'
 import { CardFormattingToolbar } from './CardFormattingToolbar'
@@ -29,13 +32,14 @@ import {
   SAVE_DEBOUNCE_MS
 } from '../../converters/richTextUtils'
 import { cardSchema } from './blocknoteSchema'
-import { findTextOffsetAtPoint } from '../../utils/caretScan'
+import { nativeCaret, resolveCaret, type EditorFocusIntent } from '../../utils/caretScan'
+import { generateBlockId, planLargePasteSlice } from './utils/pasteBlockIds'
 
 export interface BlockNoteEditorHandle {
   focus: () => void
   blur: () => void
   setEditable: (editable: boolean) => void
-  focusAtCoords: (point: { x: number; y: number; textOffset?: number }) => void
+  focusAtCoords: (point: EditorFocusIntent) => void
   canUndo: () => boolean
   canRedo: () => boolean
   setContent: (contentJson: string) => void
@@ -45,12 +49,13 @@ export interface BlockNoteEditorProps {
   content: string
   onChange: (content: string) => void
   onReady?: () => void
+  onCanvasMount?: () => void
+  onUserInput?: () => void
   onFocus?: () => void
   onBlur?: () => void
   theme?: 'light' | 'dark'
   editable?: boolean
   enforceInitialHeading?: boolean
-  scrollRestorePosition?: number
   onNavigateToCard?: (cardId: string) => void
   onTagClick?: (tagName: string) => void
   cardId?: string
@@ -60,10 +65,6 @@ export interface BlockNoteEditorProps {
 export type CardSelectAllStage = 0 | 1
 
 type CardSelectAllShortcutLike = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey'>
-
-// focusAtCoords 的 Method 2 退化路径会对文本逐字符做 range 度量。
-// 优化策略（不改变定位结果）：行级粗筛跳过远处行；score 越过最近行后提前终止。
-const CARET_SCORE_ESCALATION = 4000
 
 export function isCardSelectAllShortcut(event: CardSelectAllShortcutLike) {
   return (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a'
@@ -103,18 +104,61 @@ export function scheduleEditorReadyAfterLayout(
 }
 
 function getProseMirrorView(editor: unknown) {
-  return (editor as Record<string, unknown>).prosemirrorView as
-    | { posAtCoords: (p: { left: number; top: number }) => { pos: number } | null
-        posAtDOM: (node: Node, offset: number) => number
-        state: EditorState & { doc: ProseMirrorNode & { resolve: (pos: number) => any }; tr: { setSelection: (sel: unknown) => unknown } }
-        dispatch: (tr: unknown) => void
-        focus: () => void
-        dom: HTMLElement }
-    | undefined
+  return (editor as { prosemirrorView?: EditorView }).prosemirrorView
+}
+
+type DocumentReplacingEditor = { pmSchema: Parameters<typeof blockToNode>[1] }
+
+/**
+ * 整篇替换卡片内容，用单个 ReplaceStep 完成。
+ *
+ * 原实现是 `editor.replaceBlocks(全部块 id, 新块)`：BlockNote 内部给每个待删块各发一步
+ * `tr.delete`，3000 块就是 3000 步事务，UniqueID/autolink 的 appendTransaction 再对
+ * 这条 N 步事务做 O(N²) 映射。实测「粘贴大文本 → 退出编辑 → 重新进入 → 撤销」
+ * 的卡片级快照撤销卡 904ms。这里直接替换 doc 下唯一的 blockGroup 子节点，事务恒定 1 步。
+ */
+function replaceDocumentBlocks(editor: DocumentReplacingEditor, blocks: PartialBlock<any, any, any>[]): void {
+  const pm = getProseMirrorView(editor)
+  if (!pm || pm.state.doc.content.size === 0 || blocks.length === 0) return
+  const doc = pm.state.doc
+  const nodes = blocks.map((block) => blockToNode(block, editor.pmSchema))
+  const content = Fragment.from(nodes)
+  // doc 的 content 表达式是单个 blockGroup：替换它的子节点，位置区间为 [1, doc.content.size - 1]
+  const range: [number, number] = doc.firstChild?.type.name === 'blockGroup'
+    ? [1, doc.content.size - 1]
+    : [0, doc.content.size]
+  pm.dispatch(pm.state.tr.replaceWith(range[0], range[1], content).setMeta('addToHistory', false))
+}
+
+/**
+ * 大粘贴快速路径：补齐切片里块级节点的 id，用单个事务完成插入。
+ *
+ * 原生路径下 BlockNote 的 UniqueID 插件会在 appendTransaction 里为每个缺 id 的块
+ * 单独 setNodeMarkup，产生 N 步事务；autolink 插件随后对这条 N 步事务做
+ * combineTransactionSteps + getChangedRanges，复杂度 O(N²)。实测粘贴 4000 段文本
+ * 一次卡 2.7s，撤销再多卡 2s。这里一次把 id 建好，UniqueID 无步可加，撤销也回到
+ * 单步事务。小粘贴（低于阈值）返回 false，行为与原生路径完全一致。
+ *
+ * 事务构造与 metas 对齐 prosemirror-view 的 doPaste。
+ */
+function pasteLargeSliceWithAssignedIds(view: EditorView, slice: Slice): boolean {
+  const rewritten = planLargePasteSlice(slice, view.state.schema, generateBlockId)
+  if (!rewritten) return false
+
+  const singleNode = rewritten.openStart === 0
+    && rewritten.openEnd === 0
+    && rewritten.content.childCount === 1
+    ? rewritten.content.firstChild
+    : null
+  const tr = singleNode
+    ? view.state.tr.replaceSelectionWith(singleNode, false)
+    : view.state.tr.replaceSelection(rewritten)
+  view.dispatch(tr.scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'))
+  return true
 }
 
 const CardBlockNoteEditorInner = (
-  { content, onChange, onReady, onFocus, onBlur, theme = 'light', editable = true, enforceInitialHeading = false, scrollRestorePosition, onNavigateToCard, onTagClick, cardId, debugTraceLabel }: BlockNoteEditorProps,
+  { content, onChange, onReady, onCanvasMount, onUserInput, onFocus, onBlur, theme = 'light', editable = true, enforceInitialHeading = false, onNavigateToCard, onTagClick, cardId, debugTraceLabel }: BlockNoteEditorProps,
   ref: ForwardedRef<BlockNoteEditorHandle>
 ) => {
     const initialContent = useRef<unknown[] | undefined>(undefined)
@@ -124,11 +168,13 @@ const CardBlockNoteEditorInner = (
     const dirtyRef = useRef(false)
     const onChangeRef = useRef(onChange)
     onChangeRef.current = onChange
+    const onUserInputRef = useRef(onUserInput)
+    onUserInputRef.current = onUserInput
     const onReadyRef = useRef(onReady)
     onReadyRef.current = onReady
     const didNotifyReadyRef = useRef(false)
     const selectAllStepRef = useRef<CardSelectAllStage>(0)
-    const isSelfUpdateRef = useRef(false)
+    const appliedContentRef = useRef(content)
     const initialTraceDetailsRef = useRef({ contentLength: content.length })
 
     if (isFirstRender.current) {
@@ -153,6 +199,11 @@ const CardBlockNoteEditorInner = (
         color: 'var(--line-active, #3b82f6)',
         width: 3,
       }),
+      _tiptapOptions: {
+        editorProps: {
+          handlePaste: (view, _event, slice) => pasteLargeSliceWithAssignedIds(view, slice),
+        },
+      },
       pasteHandler: ({ event, defaultPasteHandler }) => {
         const clipboardData = event.clipboardData
         if (!clipboardData) return false
@@ -253,6 +304,7 @@ const CardBlockNoteEditorInner = (
     })
 
     useEffect(() => {
+      if (!debugTraceLabel) return
       const root = containerRef.current?.closest<HTMLElement>('.card-editor-entry') ?? null
       editorTrace(debugTraceLabel, 'blocknote-mounted', {
         cardId,
@@ -265,7 +317,7 @@ const CardBlockNoteEditorInner = (
 
     useImperativeHandle(ref, () => ({
       focus: () => {
-        editor.focus()
+        getProseMirrorView(editor)?.focus()
       },
       blur: () => {
         (editor as { blur?: () => void }).blur?.()
@@ -273,169 +325,34 @@ const CardBlockNoteEditorInner = (
       setEditable: (nextEditable: boolean) => {
         editor.isEditable = nextEditable
       },
-      focusAtCoords: ({ x, y, textOffset }: { x: number; y: number; textOffset?: number }) => {
-        editor.isEditable = true
-        requestAnimationFrame(() => {
-          const pm = getProseMirrorView(editor)
-          if (!pm || !pm.dom.isConnected) return
-
-          let pos: number | null = null
-
-          if (textOffset != null) {
-            try {
-              let consumedText = 0
-              const walker = document.createTreeWalker(pm.dom, NodeFilter.SHOW_TEXT)
-              let textNode: Text | null
-              while ((textNode = walker.nextNode() as Text | null)) {
-                const len = textNode.textContent?.length ?? 0
-                if (textOffset <= consumedText + len) {
-                  pos = pm.posAtDOM(textNode, textOffset - consumedText)
-                  break
-                }
-                consumedText += len
-              }
-            } catch { /* fall through */ }
-          }
-
-          // While the editor is hidden, point-based browser APIs hit the preview
-          // layered above the same coordinates. Only trust them once the editor
-          // itself is the interactive surface.
-          const entrySurface = pm.dom.closest<HTMLElement>('.card-editor-entry')
-          const canUsePointCaret = !entrySurface
-            || entrySurface.dataset.editorEntryPhase === 'interactive'
-
-          // During the entry swap, preview and editor can have different inline
-          // wrappers or font metrics. Resolve the clicked boundary on the visible
-          // preview first, then transfer its plain-text offset to ProseMirror.
-          // This preserves the user's semantic insertion point without assuming
-          // that both layers are pixel-identical.
-          const preview = entrySurface?.querySelector<HTMLElement>('.card-editor-entry__preview')
-          if (pos == null && !canUsePointCaret && preview) {
-            try {
-              // findTextOffsetAtPoint 带行级粗筛 + 提前终止，
-              // 避免长卡片预览逐字符 range 度量阻塞点击进入编辑。
-              const previewTextOffset = findTextOffsetAtPoint(preview, x, y)
-
-              if (previewTextOffset != null) {
-                let consumedEditorText = 0
-                const editorWalker = document.createTreeWalker(pm.dom, NodeFilter.SHOW_TEXT)
-                let editorTextNode: Text | null
-                while ((editorTextNode = editorWalker.nextNode() as Text | null)) {
-                  const len = editorTextNode.textContent?.length ?? 0
-                  if (previewTextOffset <= consumedEditorText + len) {
-                    pos = pm.posAtDOM(editorTextNode, previewTextOffset - consumedEditorText)
-                    break
-                  }
-                  consumedEditorText += len
-                }
-              }
-            } catch { /* fall through */ }
-          }
-
-          // Method 1: Browser caretFromPoint APIs — precise when they target the
-          // interactive editor, but unreliable while it is hidden or transformed.
-          if (pos == null && canUsePointCaret) {
-            try {
-              const range = (document as any).caretPositionFromPoint?.(x, y)
-                ?? (document as any).caretRangeFromPoint?.(x, y)
-              if (range) {
-                const node = range.offsetNode ?? range.startContainer
-                const offset = range.offset ?? range.startOffset
-                if (node && pm.dom.contains(node)) {
-                  pos = pm.posAtDOM(node, offset)
-                }
-              }
-            } catch { /* fall through */ }
-          }
-
-          // Method 2: When caretFromPoint fails (common under scale()),
-          // inspect actual character boundaries and choose the closest one.
-          // This handles multiple inline nodes and wrapped text, and avoids the
-          // posAtCoords fallback which, when monkey-patched by
-          // usePosAtCoordsScalePatch, only returns block-boundary positions
-          // (start/end of paragraph) instead of in-line positions.
-          if (pos == null) {
-            try {
-              const clickY = y
-              const clickX = x
-              let bestNode: Text | null = null
-              let bestOffset = 0
-              let bestScore = Infinity
-
-              const walker = document.createTreeWalker(pm.dom, NodeFilter.SHOW_TEXT)
-              let textNode: Text | null
-              while ((textNode = walker.nextNode() as Text | null)) {
-                const parent = textNode.parentElement
-                if (!parent) continue
-                const parentRect = parent.getBoundingClientRect()
-                // Use a generous y tolerance (a full line) so clicks between
-                // lines still land on the nearest text node rather than falling
-                // through to the coarse block-boundary fallback (Method 3).
-                if (parentRect.height > 0
-                  && (clickY < parentRect.top - parentRect.height
-                    || clickY > parentRect.bottom + parentRect.height)) continue
-
-                const len = textNode.textContent?.length ?? 0
-                const range = document.createRange()
-                for (let offset = 0; offset <= len; offset += 1) {
-                  const charStart = offset === 0 ? 0 : offset - 1
-                  const charEnd = offset === 0 ? Math.min(1, len) : offset
-                  range.setStart(textNode, charStart)
-                  range.setEnd(textNode, charEnd)
-                  const caretRect = range.getClientRects()[0] ?? range.getBoundingClientRect()
-                  const caretY = caretRect.height > 0
-                    ? (caretRect.top + caretRect.bottom) / 2
-                    : (parentRect.top + parentRect.bottom) / 2
-                  const caretX = offset === 0 ? caretRect.left : caretRect.right
-                  // Line proximity dominates; x then selects the nearest real
-                  // character boundary on that line instead of the next one.
-                  const score = Math.abs(clickY - caretY) * 10_000
-                    + Math.abs(clickX - caretX)
-                  if (score < bestScore) {
-                    bestScore = score
-                    bestNode = textNode
-                    bestOffset = offset
-                  } else if (score - bestScore > CARET_SCORE_ESCALATION) {
-                    // 已越过最近行：剩余字符只会更远，跳过本节点剩余部分
-                    break
-                  }
-                }
-              }
-
-              if (bestNode) {
-                pos = pm.posAtDOM(bestNode, bestOffset)
-              }
-            } catch { /* fall through */ }
-          }
-
-          // Method 3: Final fallback — posAtCoords. Under scale() this
-          // returns block-boundary positions (block start or end), which is
-          // better than nothing but causes the "cursor at paragraph head" bug.
-          if (pos == null) {
-            try {
-              const result = pm.posAtCoords({ left: x, top: y })
-              if (result?.pos != null) pos = result.pos
-            } catch { /* 定位失败不中断：保持默认光标位置 */ }
-          }
-
-          if (pos != null) {
-            const resolvedPos = pm.state.doc.resolve(pos)
-            const selection = TextSelection.near(resolvedPos)
-            pm.dispatch(pm.state.tr.setSelection(selection))
+      focusAtCoords: ({ x, y, anchor, appendParagraph }) => {
+        const pm = getProseMirrorView(editor)
+        if (!pm?.dom.isConnected || pm.composing) return
+        if (appendParagraph) {
+          const blocks = editor.document
+          const last = blocks[blocks.length - 1]
+          if (last) {
+            const emptyParagraph = last.type === 'paragraph' && last.content.length === 0 && last.children.length === 0
+            const paragraph = emptyParagraph ? last : editor.insertBlocks([{ type: 'paragraph' }], last, 'after')[0]
+            if (paragraph) editor.setTextCursorPosition(paragraph, 'start')
           }
           pm.focus()
-
-          if (scrollRestorePosition != null && scrollRestorePosition > 0) {
-            const scrollContainer = pm.dom.closest('.overflow-y-auto') as HTMLElement | null
-            if (scrollContainer) {
-              requestAnimationFrame(() => {
-                requestAnimationFrame(() => {
-                  scrollContainer.scrollTop = scrollRestorePosition
-                })
-              })
-            }
+          return
+        }
+        let pos: number | undefined
+        try {
+          const hit = (anchor && resolveCaret(pm.dom, anchor)) ?? nativeCaret(pm.dom, x, y)
+          if (hit) pos = pm.posAtDOM(hit.node, hit.offset)
+        } catch { /* 非文档节点交给 ProseMirror 命中 */ }
+        try {
+          pos ??= pm.posAtCoords({ left: x, top: y })?.pos
+          if (pos != null) {
+            const selection = TextSelection.near(pm.state.doc.resolve(pos))
+            pm.dispatch(pm.state.tr.setSelection(selection))
           }
-        })
+        } finally {
+          pm.focus()
+        }
       },
       canUndo: () => {
         const pm = getProseMirrorView(editor)
@@ -448,14 +365,14 @@ const CardBlockNoteEditorInner = (
         return redoDepth(pm.state) > 0
       },
       setContent: (contentJson: string) => {
+        appliedContentRef.current = contentJson
         const nextBlocks = parseContentToBlocks(contentJson)
         const replacement = nextBlocks && nextBlocks.length > 0
           ? nextBlocks
           : [{ type: 'paragraph' }]
-        const currentIds = editor.document.map((block) => block.id)
-        if (currentIds.length > 0) {
-          editor.replaceBlocks(currentIds, replacement as PartialBlock[])
-        }
+        replaceDocumentBlocks(editor, replacement as PartialBlock[])
+        // 历史回放已经更新 store，不能再通过防抖把它当作一次新输入。
+        dirtyRef.current = false
       },
     }))
 
@@ -466,64 +383,65 @@ const CardBlockNoteEditorInner = (
       }
       if (dirtyRef.current) {
         dirtyRef.current = false
-        onChangeRef.current(JSON.stringify(editor.document))
+        const next = JSON.stringify(editor.document)
+        appliedContentRef.current = next
+        onChangeRef.current(next)
       }
     }, [editor])
 
     useEffect(() => {
-      if (didNotifyReadyRef.current) return
+      if (!onReadyRef.current || didNotifyReadyRef.current) return
       return scheduleEditorReadyAfterLayout(
         requestAnimationFrame,
         cancelAnimationFrame,
         () => {
           if (didNotifyReadyRef.current) return
           didNotifyReadyRef.current = true
-          const root = containerRef.current?.closest<HTMLElement>('.card-editor-entry') ?? null
-          editorTrace(debugTraceLabel, 'blocknote-ready-layout-frame-fired', {
-            documentBlocks: editor.document.length,
-            snapshot: editorElementSnapshot(root),
-          })
+          if (debugTraceLabel) {
+            const root = containerRef.current?.closest<HTMLElement>('.card-editor-entry') ?? null
+            editorTrace(debugTraceLabel, 'blocknote-ready-layout-frame-fired', {
+              documentBlocks: editor.document.length,
+              snapshot: editorElementSnapshot(root),
+            })
+          }
           onReadyRef.current?.()
         },
       )
     }, [debugTraceLabel, editor])
 
     const handleChange = useCallback(() => {
-      isSelfUpdateRef.current = true
-      dirtyRef.current = true
-      if (pendingTimerRef.current !== null) clearTimeout(pendingTimerRef.current)
-      pendingTimerRef.current = setTimeout(() => {
-        pendingTimerRef.current = null
-        if (!dirtyRef.current) return
-        dirtyRef.current = false
-        onChangeRef.current(JSON.stringify(editor.document))
-      }, SAVE_DEBOUNCE_MS)
-    }, [editor])
-
-    useEffect(() => {
-      const unsub = editor.onChange(handleChange)
-      return () => {
-        unsub?.()
-        if (dirtyRef.current) {
-          dirtyRef.current = false
-          onChangeRef.current(JSON.stringify(editor.document))
-        }
-        if (pendingTimerRef.current !== null) {
-          clearTimeout(pendingTimerRef.current)
-          pendingTimerRef.current = null
+      if (cardId) clearProseMirrorSuppression(cardId)
+      // 原生 input 捕获不到 ProseMirror 接管的粘贴、图片和自定义行内节点。
+      // 只在新空卡首次产生内容时检查，正常打字不读取整篇文档。
+      if (onUserInputRef.current) {
+        const doc = getProseMirrorView(editor)?.state.doc
+        if (doc && /[^\s\u200b\ufeff]/.test(doc.textBetween(0, doc.content.size, '', '\ufffc'))) {
+          onUserInputRef.current()
         }
       }
-    }, [editor, handleChange])
+      dirtyRef.current = true
+      if (pendingTimerRef.current !== null) clearTimeout(pendingTimerRef.current)
+      pendingTimerRef.current = setTimeout(flushPending, SAVE_DEBOUNCE_MS)
+    }, [cardId, editor, flushPending])
+
+    useLayoutEffect(() => {
+      const unsub = editor.onChange(handleChange)
+      const offFlush = on('flush-card-editors', flushPending)
+      return () => {
+        offFlush()
+        unsub?.()
+        flushPending()
+      }
+    }, [editor, handleChange, flushPending])
 
     useEffect(() => {
       editor.isEditable = editable
     }, [editor, editable])
 
     useEffect(() => {
-      if (isSelfUpdateRef.current) {
-        isSelfUpdateRef.current = false
-        return
-      }
+      // 初始正文已由 useCreateBlockNote 消费，本地提交的回声也无需重新解析。
+      if (appliedContentRef.current === content) return
+      appliedContentRef.current = content
 
       const nextBlocks = parseContentToBlocks(content)
       const currentComparable = toComparableJson(editor.document)
@@ -546,11 +464,11 @@ const CardBlockNoteEditorInner = (
           currentBlocks: currentIds.length,
           replacementBlocks: replacement.length,
         })
-        editor.replaceBlocks(currentIds, replacement as PartialBlock[])
+        replaceDocumentBlocks(editor, replacement as PartialBlock[])
       }
     }, [content, debugTraceLabel, editor, editable])
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       const el = containerRef.current
       if (!el) return
       const handleFocusIn = () => onFocus?.()
@@ -617,6 +535,12 @@ const CardBlockNoteEditorInner = (
       }
     }, [editor, enforceInitialHeading, onFocus, onBlur, flushPending])
 
+    useLayoutEffect(() => {
+      if (!onCanvasMount || didNotifyReadyRef.current) return
+      didNotifyReadyRef.current = true
+      onCanvasMount()
+    }, [onCanvasMount])
+
     useImageColumnDrop(containerRef, editor as any, editable)
     usePosAtCoordsScalePatch(editor)
 
@@ -672,10 +596,10 @@ const CardBlockNoteEditorInner = (
           event.preventDefault()
           event.stopImmediatePropagation()
           if (currentBlockFrom === allFrom && currentBlockTo === allTo) {
-            const sel = TextSelection.create(st.doc as unknown as Parameters<typeof TextSelection.create>[0], currentBlockFrom, currentBlockTo)
+            const sel = TextSelection.create(st.doc, currentBlockFrom, currentBlockTo)
             pmView.dispatch(st.tr.setSelection(sel))
           } else if (!isAllBlocks) {
-            const sel = TextSelection.create(st.doc as unknown as Parameters<typeof TextSelection.create>[0], allFrom, allTo)
+            const sel = TextSelection.create(st.doc, allFrom, allTo)
             pmView.dispatch(st.tr.setSelection(sel))
           }
           return
@@ -684,7 +608,7 @@ const CardBlockNoteEditorInner = (
         event.preventDefault()
         event.stopImmediatePropagation()
         if (!isCurrentBlock) {
-          const sel = TextSelection.create(st.doc as unknown as Parameters<typeof TextSelection.create>[0], currentBlockFrom, currentBlockTo)
+          const sel = TextSelection.create(st.doc, currentBlockFrom, currentBlockTo)
           pmView.dispatch(st.tr.setSelection(sel))
         }
       }

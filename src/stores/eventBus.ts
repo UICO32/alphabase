@@ -2,13 +2,14 @@ export type EventMap = {
   'data-ready': undefined
   'switch-board': { boardId: string }
   'save-current-board': undefined
-  'reinit-workspace': { path?: string }
+  'reinit-workspace': { path?: string; skipValidation?: boolean }
   'workspace-changed': { path: string }
   'select-folder': undefined
   'add-card-node': { cardId: string; color: string }
   'focus-card': { cardId: string }
   'focus-node': { boardId: string; nodeId: string }
-  'remove-card-from-board': { cardId: string; cardContent: unknown }
+  'remove-card-from-board': undefined
+  'flush-card-editors': undefined
   'open-in-explorer': { path: string }
   'write-error': { path: string; error: string }
   'startup-progress': { step: string; progress: number; total: number }

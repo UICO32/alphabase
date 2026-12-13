@@ -73,6 +73,7 @@ export interface MediaNodeData extends Record<string, unknown> {
 }
 
 export interface TextAnnotationNodeData extends Record<string, unknown> {
+  label?: string
   /** 单段落 BlockNote 文档 JSON 字符串 */
   content: string
   fontSize: AnnotationFontSize

@@ -1,8 +1,12 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { useCardStore } from './cardStore'
+import { useEditorHistoryStore } from './editorHistoryStore'
+import { useViewStore } from './viewStore'
 import type { GlobalCard } from './cardStore'
 import { flushActiveSyncEngine } from '../sync/syncEngineRef'
 import { embeddingStore } from './embeddingStore'
+import { renderBlocksToHTML } from '../converters/renderBlocks'
 
 vi.mock('../sync/syncEngineRef', () => ({
   flushActiveSyncEngine: vi.fn(),
@@ -224,6 +228,71 @@ describe('CardStore', () => {
       expect(after).toBe(before)
       expect(after.previewHTML).toBeUndefined()
     })
+
+    it('编辑中的卡片复用上次预览生成结果，退出编辑后重新生成', () => {
+      const cardId = 'preview-editing'
+      useCardStore.getState().addCard(makeCard({ id: cardId, content: '[a]' }))
+      const renderMock = vi.mocked(renderBlocksToHTML)
+      renderMock.mockClear()
+      renderMock.mockReturnValueOnce('<p>A</p>').mockReturnValueOnce('<p>B</p>')
+
+      expect(useCardStore.getState().getPreviewHTML(cardId)).toBe('<p>A</p>')
+      expect(renderMock).toHaveBeenCalledTimes(1)
+
+      // 添加内容提交 → previewHTML 失效；编辑中不应重新做整段转换
+      useViewStore.setState({ editingCardId: cardId })
+      try {
+        useCardStore.getState().updateCard(cardId, { content: '[b]' })
+        expect(useCardStore.getState().getPreviewHTML(cardId)).toBe('<p>A</p>')
+        expect(renderMock).toHaveBeenCalledTimes(1)
+      } finally {
+        useViewStore.setState({ editingCardId: null })
+      }
+
+      // 退出编辑后下一次读取自然刷新到新内容
+      expect(useCardStore.getState().getPreviewHTML(cardId)).toBe('<p>B</p>')
+      expect(renderMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('预生成批次跳过编辑中的卡片，避免把旧预览固化进 store', () => {
+      const cardId = 'preview-editing-batch'
+      useCardStore.getState().addCard(makeCard({ id: cardId, content: '[batch-a]' }))
+      const renderMock = vi.mocked(renderBlocksToHTML)
+      renderMock.mockClear()
+      renderMock.mockReturnValue('<p>fresh</p>')
+      expect(useCardStore.getState().getPreviewHTML(cardId)).toBe('<p>fresh</p>')
+
+      useViewStore.setState({ editingCardId: cardId })
+      try {
+        useCardStore.getState().updateCard(cardId, { content: '[batch-b]' })
+        useCardStore.getState().ensurePreviewHTMLBatch([cardId])
+        expect(useCardStore.getState().cards[cardId].previewHTML).toBeUndefined()
+      } finally {
+        useViewStore.setState({ editingCardId: null })
+      }
+
+      useCardStore.getState().ensurePreviewHTMLBatch([cardId])
+      expect(useCardStore.getState().cards[cardId].previewHTML).toBe('<p>fresh</p>')
+    })
+  })
+
+  describe('删除卡片时清理编辑器历史', () => {
+    it('deleteCard 与 softDeleteCard 都会清掉该卡片的正文快照', () => {
+      const history = useEditorHistoryStore.getState()
+      for (const [cardId, remove] of [
+        ['history-delete', () => useCardStore.getState().deleteCard('history-delete')],
+        ['history-soft-delete', () => useCardStore.getState().softDeleteCard('history-soft-delete')],
+      ] as const) {
+        useCardStore.getState().addCard(makeCard({ id: cardId, content: '[a]' }))
+        history.recordSnapshot(cardId, '[a]')
+        history.recordSnapshot(cardId, '[b]')
+        expect(history.undoContent(cardId)).toBe('[a]')
+
+        remove()
+        expect(useEditorHistoryStore.getState().cardHistory[cardId]).toBeUndefined()
+        expect(useEditorHistoryStore.getState().undoContent(cardId)).toBeNull()
+      }
+    })
   })
 
 })
@@ -371,4 +440,5 @@ describe('EmbeddingStore browser fallback', () => {
     }
   })
 })
+
 

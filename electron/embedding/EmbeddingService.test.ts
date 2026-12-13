@@ -65,6 +65,13 @@ describe('EmbeddingService native runtime boundary', () => {
 
     expect(service.getStatus().docCount).toBe(1)
     expect(result.orphanCards).toContain('card1')
+
+    const first = service.cluster()
+    expect(service.removeVector('card1')).toBe(true)
+    const next = service.cluster()
+    const [a, b] = await Promise.all([first, next])
+    expect(a).toBe(b)
+    expect(a.orphanCards).toEqual([])
   })
 
   it('removes a stale vector when a card no longer has indexable text', async () => {
@@ -204,5 +211,63 @@ describe('EmbeddingService native runtime boundary', () => {
     expect(service.getStatus().docCount).toBe(0)
     expect(await service.indexAll()).toMatchObject({ newIndexed: 1, skipped: 0 })
     expect(encodeText).toHaveBeenCalledTimes(1)
+  })
+
+  it('大规模聚类保持在交互预算内且不丢卡片', async () => {
+    // 回归基线：640 张 256 维向量原先的字符串键 Map 实现在主进程跑 8.2s，
+    // 删除/编辑卡片都会触发，期间所有 IPC 停摆（表现为卡死数秒）。
+    // 判定标准：同规模下 < 3s，且每张卡恰好出现在 clusters 或 orphanCards 中一次。
+    const CARD_COUNT = 640
+    const DIMENSIONS = 256
+    const workspacePath = mkdtempSync(join(tmpdir(), 'abase-embedding-'))
+    tempPaths.push(workspacePath)
+    const vectorsPath = join(workspacePath, '.vectors')
+    mkdirSync(vectorsPath, { recursive: true })
+
+    let seed = 20261119
+    const random = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      return seed / 0xffffffff
+    }
+    const groupCenters = Array.from({ length: 4 }, () =>
+      Array.from({ length: DIMENSIONS }, () => random() * 2 - 1),
+    )
+    const docs: Record<string, unknown> = {}
+    for (let index = 0; index < CARD_COUNT; index += 1) {
+      const center = groupCenters[index % groupCenters.length]
+      const cardId = `card${index}`
+      docs[cardId] = {
+        id: cardId,
+        vector: center.map(value => value + (random() - 0.5) * 0.25),
+        fields: { title: `Card ${index}` },
+        contentHash: `hash-${index}`,
+      }
+    }
+    writeFileSync(join(vectorsPath, 'vectors.json'), JSON.stringify(vectorStore(docs)))
+
+    const service = new EmbeddingService()
+    await service.init(workspacePath, join(workspacePath, 'missing-model'))
+
+    const startedAt = performance.now()
+    const pending = service.cluster(2)
+    // 计算期间主线程仍能调度其他任务。
+    const tick = await Promise.race([pending.then(() => 'blocked'), new Promise(resolve => setTimeout(() => resolve('tick'), 0))])
+    expect(tick).toBe('tick')
+    const result = await pending
+    const elapsedMs = performance.now() - startedAt
+
+    expect(elapsedMs, `640 张卡聚类耗时 ${Math.round(elapsedMs)}ms`).toBeLessThan(3000)
+    expect(result.clusters.length).toBeGreaterThan(1)
+    expect(result.clusters.length).toBeLessThanOrEqual(12)
+
+    const membership = [
+      ...result.clusters.flatMap(cluster => cluster.cardIds),
+      ...result.orphanCards,
+    ]
+    expect(membership).toHaveLength(CARD_COUNT)
+    expect(new Set(membership).size).toBe(CARD_COUNT)
+    for (const cluster of result.clusters) {
+      expect(Object.keys(cluster.cardSimilarities).sort()).toEqual([...cluster.cardIds].sort())
+    }
   })
 })

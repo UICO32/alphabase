@@ -1,4 +1,6 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, renameSync } from 'fs'
+import { Worker } from 'node:worker_threads'
+import { cosineSimilarity } from './vectorMath'
 import { createHash } from 'node:crypto'
 import { join, basename } from 'path'
 import type { InferenceSession } from 'onnxruntime-node'
@@ -67,7 +69,7 @@ export interface MetaInfo {
   threshold: number
 }
 
-interface VectorDoc {
+export interface VectorDoc {
   id: string
   vector: number[]
   fields: Record<string, string>
@@ -125,6 +127,7 @@ export class EmbeddingService {
   private initializationError: string | null = null
 
   async init(workspacePath: string, modelDir?: string): Promise<{ modelLoaded: boolean; storeLoaded: boolean; docCount: number; totalCards: number }> {
+    this.stopCluster()
     this.initializationError = null
     this.cardsDir = join(workspacePath, 'cards')
     this.vectorsDir = join(workspacePath, VECTORS_DIR_NAME)
@@ -230,6 +233,7 @@ export class EmbeddingService {
   }
 
   private saveStore(): void {
+    this.vectorRevision++
     const tempPath = `${this.storePath}.tmp`
     writeFileSync(tempPath, JSON.stringify(this.store), 'utf-8')
     renameSync(tempPath, this.storePath)
@@ -460,133 +464,44 @@ export class EmbeddingService {
 
   // --- Clustering ---
 
+  // 同一时刻只保留一份距离矩阵。连续编辑/删除时丢弃旧版本，复用最新一次计算。
+  private clusterJob?: { worker: Worker; size: number; result: Promise<ClusterResult> }
+  private vectorRevision = 0
+
+  private stopCluster(): void {
+    const job = this.clusterJob
+    this.clusterJob = undefined
+    if (job) void job.worker.terminate()
+  }
+
   async cluster(minClusterSize = 2, _clusterThreshold?: number): Promise<ClusterResult> {
+    const active = this.clusterJob
+    if (active) {
+      if (active.size === minClusterSize) return active.result
+      await active.result
+      return this.cluster(minClusterSize)
+    }
     const docs = Object.values(this.store.docs)
-    if (docs.length === 0) {
-      return { clusters: [], orphanCards: [], computedAt: Date.now() }
-    }
+    if (!docs.length) return { clusters: [], orphanCards: [], computedAt: Date.now() }
 
-    const n = docs.length
-    // targetCount 下限为 2（而非 4）：n=4 时 floor(4/8)=0，旧公式 max(4,0)=4 →
-    // maxClusterSize=ceil(4/4)=1，每簇最多 1 个成员无法合并 → 全部成 orphan → 0 clusters。
-    // 改为 max(2,...) 后 n=4 → targetCount=2, maxClusterSize=max(2,2)=2，可两两合并。
-    const targetCount = Math.max(2, Math.min(12, Math.floor(n / 8)))
-    const maxClusterSize = Math.max(minClusterSize, Math.ceil(n / targetCount))
-    console.log(`[embedding/cluster] START agglomerative: n=${n}, target=${targetCount}, maxSize=${maxClusterSize}`)
-
-    // Agglomerative clustering: start with each doc as its own cluster,
-    // merge the two closest clusters until target count is reached.
-    const clusters: Array<{ members: number[]; centroid: number[] }> = docs.map(d => ({
-      members: [docs.indexOf(d)],
-      centroid: [...d.vector],
-    }))
-    // Fix: use index from map
-    clusters.length = 0
-    for (let i = 0; i < n; i++) {
-      clusters.push({ members: [i], centroid: [...docs[i].vector] })
-    }
-
-    // Cosine distance
-    function dist(a: number[], b: number[]): number {
-      let dot = 0, na = 0, nb = 0
-      for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i] }
-      const d = Math.sqrt(na) * Math.sqrt(nb)
-      return 1 - (d === 0 ? 0 : dot / d)
-    }
-
-    // Distance cache
-    const distCache = new Map<string, number>()
-    const cacheKey = (a: number, b: number) => a < b ? `${a},${b}` : `${b},${a}`
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        distCache.set(cacheKey(i, j), dist(clusters[i].centroid, clusters[j].centroid))
-      }
-    }
-
-    const alive = new Set(clusters.map((_, i) => i))
-
-    while (alive.size > targetCount) {
-      let bestDist = Infinity, bestA = -1, bestB = -1
-      const aliveArr = [...alive]
-      for (let ai = 0; ai < aliveArr.length; ai++) {
-        for (let bi = ai + 1; bi < aliveArr.length; bi++) {
-          const aIdx = aliveArr[ai], bIdx = aliveArr[bi]
-          // Skip if merged cluster would be too large
-          if (clusters[aIdx].members.length + clusters[bIdx].members.length > maxClusterSize) continue
-          const key = cacheKey(aIdx, bIdx)
-          let d = distCache.get(key)
-          if (d === undefined) {
-            d = dist(clusters[aIdx].centroid, clusters[bIdx].centroid)
-            distCache.set(key, d)
-          }
-          if (d < bestDist) { bestDist = d; bestA = aIdx; bestB = bIdx }
-        }
-      }
-      if (bestA === -1) break
-
-      const a = clusters[bestA], b = clusters[bestB]
-      const total = a.members.length + b.members.length
-      const wA = a.members.length / total, wB = b.members.length / total
-      for (let d = 0; d < a.centroid.length; d++) a.centroid[d] = a.centroid[d] * wA + b.centroid[d] * wB
-      a.members.push(...b.members)
-      alive.delete(bestB)
-
-      if (alive.size % 50 === 0 || alive.size <= targetCount + 1) {
-        const sizes = [...alive].map(i => clusters[i].members.length).sort((a, b) => b - a)
-        console.log(`[embedding/cluster] alive=${alive.size}, top sizes: ${sizes.slice(0, 5).join(',')}`)
-      }
-
-      for (const idx of alive) {
-        if (idx !== bestA) {
-          distCache.delete(cacheKey(bestA, idx))
-          distCache.set(cacheKey(bestA, idx), dist(clusters[bestA].centroid, clusters[idx].centroid))
-        }
-      }
-    }
-
-    // Build result
-    const resultClusters: TerrainCluster[] = []
-    const orphanCards: string[] = []
-
-    for (const idx of alive) {
-      const c = clusters[idx]
-      if (c.members.length < minClusterSize) {
-        for (const mi of c.members) orphanCards.push(docs[mi].id.replace(/^card_/, ''))
-        continue
-      }
-
-      const memberDocs = c.members.map(i => docs[i])
-      let totalSim = 0, pairCount = 0
-      for (let i = 0; i < memberDocs.length; i++) {
-        for (let j = i + 1; j < memberDocs.length; j++) {
-          totalSim += cosineSimilarity(memberDocs[i].vector, memberDocs[j].vector)
-          pairCount++
-        }
-      }
-      const cohesion = pairCount > 0 ? totalSim / pairCount : 1
-
-      const cardSimilarities: Record<string, number> = {}
-      let bestLabel = '', bestSim = -1
-      for (const doc of memberDocs) {
-        const cardId = doc.id.replace(/^card_/, '')
-        const sim = cosineSimilarity(c.centroid, doc.vector)
-        cardSimilarities[cardId] = sim
-        if (sim > bestSim) { bestSim = sim; bestLabel = doc.fields.title || cardId }
-      }
-
-      resultClusters.push({
-        id: `cluster-${resultClusters.length}`,
-        label: bestLabel,
-        centroid: c.centroid,
-        cardIds: memberDocs.map(d => d.id.replace(/^card_/, '')),
-        cohesion,
-        cardSimilarities,
-      })
-    }
-
-    console.log(`[embedding/cluster] DONE: ${resultClusters.length} clusters, ${orphanCards.length} orphans`,
-      resultClusters.map(c => ({ label: c.label, count: c.cardIds.length })))
-    return { clusters: resultClusters, orphanCards, computedAt: Date.now() }
+    const revision = this.vectorRevision
+    const entry = process.versions.electron
+      ? join(__dirname.replace(/\.asar([/\\])/, '.asar.unpacked$1'), 'clusterWorker.cjs')
+      : join(__dirname, 'clusterWorker.ts')
+    const worker = new Worker(entry, { workerData: { docs, minClusterSize } })
+    const result = new Promise<ClusterResult>((resolve, reject) => {
+      worker.once('message', resolve)
+      worker.once('error', reject)
+      worker.once('exit', code => reject(new Error(`Clustering worker exited before returning a result (${code})`)))
+    }).then(snapshot => {
+      if (this.clusterJob?.worker !== worker) throw new Error('Clustering cancelled')
+      this.clusterJob = undefined
+      return revision === this.vectorRevision ? snapshot : this.cluster(minClusterSize)
+    }).finally(() => {
+      if (this.clusterJob?.worker === worker) this.clusterJob = undefined
+    })
+    this.clusterJob = { worker, size: minClusterSize, result }
+    return result
   }
 
   isModelAvailable(): boolean {
@@ -641,6 +556,7 @@ export class EmbeddingService {
   }
 
   dispose(): void {
+    this.stopCluster()
     if (this.session) {
       this.session.release()
       this.session = null
@@ -733,20 +649,6 @@ export class EmbeddingService {
 
     return results
   }
-}
-
-function cosineSimilarity(a: number[], b: number[]): number {
-  let dot = 0
-  let normA = 0
-  let normB = 0
-  for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i]
-    normA += a[i] * a[i]
-    normB += b[i] * b[i]
-  }
-  const denom = Math.sqrt(normA) * Math.sqrt(normB)
-  if (denom === 0) return 0
-  return dot / denom
 }
 
 function l2Normalize(vec: number[]): number[] {

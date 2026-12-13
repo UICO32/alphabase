@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { useHistory } from './useHistory'
@@ -25,12 +26,32 @@ function countUndos(result: { current: ReturnType<typeof useHistory> }, max = 10
   let count = 0
   for (let i = 0; i < max; i++) {
     let returned: unknown
-    act(() => { returned = result.current.undo() })
+    act(() => { returned = result.current.undo(makeEntry(0)) })
     if (returned === null) break
     count++
   }
   return count
 }
+
+it('captures live state for redo and drops the old branch on a new action', () => {
+  const { result } = renderHook(() => useHistory())
+  const first = makeEntry(1)
+  const second = makeEntry(2)
+  const last = makeEntry(0)
+  act(() => {
+    result.current.record(first)
+    result.current.record(second)
+    expect(result.current.undo(last)).toBe(second)
+    expect(result.current.undo(second)).toBe(first)
+    expect(result.current.redo(first)).toBe(second)
+    expect(result.current.redo(second)).toBe(last)
+    expect(result.current.undo(last)).toBe(second)
+    result.current.record(second)
+    expect(result.current.redo(first)).toBeNull()
+    result.current.clear()
+    expect(result.current.undo(first)).toBeNull()
+  })
+})
 
 describe('useHistory memory limits', () => {
   it('should enforce maxHistory count', () => {

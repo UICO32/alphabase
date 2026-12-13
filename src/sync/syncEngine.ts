@@ -9,9 +9,11 @@ export class WorkspaceSyncEngine {
   private trashDir: string = ''
   private projectsDir: string = ''
   private workspacePath: string = ''
-  private pendingWrites = new Map<string, { data: string; timer: ReturnType<typeof setTimeout> }>()
+  private pendingWrites = new Map<string, { data: string; timer?: ReturnType<typeof setTimeout> }>()
   /** 拖拽期间被抑制的画板快照：不排盘，但保留最新值供 flush（关闭窗口/切工作区）使用。 */
   private deferredBoardWrites = new Map<string, string>()
+  /** 每个路径正在进行的写链。 */
+  private writeQueues = new Map<string, Promise<void>>()
   private running = false
   private isDragging = false
 
@@ -59,51 +61,65 @@ export class WorkspaceSyncEngine {
     this.running = false
   }
 
-  // 提取共享的 drainPending 逻辑，flushNow 和 flushAll 都复用
-  private drainPending(parallel: boolean): Promise<void> | void {
-    // 按最终路径归并：同一文件只有最新一份数据（后写入的覆盖先排队的），
-    // 否则 flushAll 并行写入时旧快照可能后落盘，把拖拽期间的最新快照覆盖掉。
+  private drainPending(): void {
     const entries = new Map<string, string>()
-    for (const [key, { data, timer }] of this.pendingWrites) {
+    for (const [path, { data, timer }] of this.pendingWrites) {
       clearTimeout(timer)
-      entries.set(key.startsWith('delete:') ? key.slice(7) : key, data)
+      entries.set(path, data)
     }
     // 拖拽中被抑制的快照也一起排空：进程要关闭时，中间快照也比丢失好。
     for (const [path, data] of this.deferredBoardWrites) entries.set(path, data)
     this.pendingWrites.clear()
     this.deferredBoardWrites.clear()
 
-    if (parallel) {
-      // flushAll: 并行写入，返回 Promise
-      return Promise.all([...entries].map(([path, data]) => this.writeEntry(path, data))).then(() => {})
-    }
-    // flushNow: 同步依次写入
-    for (const [path, data] of entries) {
-      this.writeEntry(path, data).catch(() => { /* noop */ })
-    }
+    for (const [path, data] of entries) void this.writeEntry(path, data)
   }
 
-  // 统一的写入入口，避免 flushNow/flushAll/executeWrite 中重复的 tmp+rename 逻辑
-  private async writeEntry(path: string, data: string): Promise<void> {
-    try {
-      if (data === '__DELETE__') {
-        if (await exists(path)) await deleteFile(path)
-      } else {
-        const tmpPath = path + '.tmp'
-        await writeFile(tmpPath, data)
-        await rename(tmpPath, path)
+  // 统一的写入入口，避免 flushNow/flushAll/executeWrite 中重复的 tmp+rename 逻辑。
+  // 同一路径的写入必须串行：临时文件名固定为 `${path}.tmp`，两次并发写会互相消费
+  // 对方的临时文件，后到的 rename 直接 ENOENT（真实审计日志里 `_metadata.json.tmp`
+  // 就是这么失败的：连续新建卡片 → addCard 里的 flushAll 与上一轮 flush 重叠）。
+  // 串行链同时保证了「后排队的数据后落盘」，不会出现旧快照覆盖新快照。
+  private writeEntry(path: string, data: string): Promise<void> {
+    const previous = this.writeQueues.get(path) ?? Promise.resolve()
+    const next: Promise<void> = previous.then(async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await this.commitWrite(path, data)
+          return
+        } catch (err) {
+          // 新操作已经接手该路径时，旧版本不得重新排队。
+          if (this.writeQueues.get(path) !== next || this.pendingWrites.has(path)) return
+          if (attempt === 0) continue
+          // 持续失败时保留到下一次刷新，避免后台无限重试。
+          if (this.running) this.pendingWrites.set(path, { data })
+          useEventBus.getState().emit('write-error', {
+            path,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
       }
-    } catch (err) {
-      useEventBus.getState().emit('write-error', {
-        path,
-        error: err instanceof Error ? err.message : String(err),
-      })
+    })
+    this.writeQueues.set(path, next)
+    void next.then(() => {
+      if (this.writeQueues.get(path) === next) this.writeQueues.delete(path)
+    })
+    return next
+  }
+
+  private async commitWrite(path: string, data: string): Promise<void> {
+    if (data === '__DELETE__') {
+      if (await exists(path)) await deleteFile(path)
+    } else {
+      const tmpPath = path + '.tmp'
+      await writeFile(tmpPath, data)
+      await rename(tmpPath, path)
     }
   }
 
   /** Flush all pending writes immediately (fire-and-forget) */
   flushNow(): void {
-    this.drainPending(false)
+    this.drainPending()
   }
 
   isRunning() { return this.running }
@@ -119,17 +135,9 @@ export class WorkspaceSyncEngine {
     this.scheduleWrite(path, this.stringify(card), debounceMs)
   }
 
-  // 提取共享的 scheduleDelete 方法，避免 scheduleDeleteCard 和 scheduleDeleteTrashFile 重复
   private scheduleDelete(baseDir: string, fileName: string) {
-    if (!this.running) return
-    const path = joinPath(baseDir, fileName)
-    const key = `delete:${path}`
-    const existing = this.pendingWrites.get(key)
-    if (existing) clearTimeout(existing.timer)
-    this.pendingWrites.set(key, {
-      data: '__DELETE__',
-      timer: setTimeout(() => this.executeWrite(key, path, '__DELETE__'), 500),
-    })
+    // 同一路径只有一个待处理操作，恢复和删除必须能互相取消。
+    this.scheduleWrite(joinPath(baseDir, fileName), '__DELETE__', 500)
   }
 
   scheduleDeleteCard(cardId: string) {
@@ -150,6 +158,11 @@ export class WorkspaceSyncEngine {
   scheduleWriteManifest(manifest: BoardManifest, debounceMs = 300) {
     const path = joinPath(this.boardsDir, '_manifest.json')
     this.scheduleWrite(path, this.stringify(manifest), debounceMs)
+  }
+
+  /** 仅在回收站彻底删除画板时调用；普通删除只更新清单，保留快照文件。 */
+  scheduleDeleteBoard(boardId: string) {
+    this.scheduleDelete(this.boardsDir, `${boardId}.json`)
   }
 
   scheduleWriteMetadata(metadata: WorkspaceMetadata, debounceMs = 300) {
@@ -181,18 +194,34 @@ export class WorkspaceSyncEngine {
     if (existing) clearTimeout(existing.timer)
     this.pendingWrites.set(path, {
       data,
-      timer: setTimeout(() => this.executeWrite(path, path, data), debounceMs),
+      timer: setTimeout(() => this.executeWrite(path, data), debounceMs),
     })
   }
 
-  private async executeWrite(key: string, path: string, data: string) {
-    this.pendingWrites.delete(key)
+  private async executeWrite(path: string, data: string) {
+    this.pendingWrites.delete(path)
     if (!this.running && data === '__DELETE__') return
     await this.writeEntry(path, data)
   }
 
   flushAll(): Promise<void> {
-    return this.drainPending(true) as Promise<void>
+    this.drainPending()
+    return this.awaitIdleWrites()
+  }
+
+  /** 备份、替换和退出前要求磁盘与当前快照一致。普通后台刷新仍保留失败项。 */
+  async flushForSnapshot(): Promise<void> {
+    await this.flushAll()
+    if (this.pendingWrites.size || this.deferredBoardWrites.size) {
+      throw new Error('仍有文件未写入磁盘，请检查磁盘空间和目录权限后重试。')
+    }
+  }
+
+  /** 等待所有仍在进行/排队的写入落盘（含本次 flush 之前就已开始的写）。 */
+  private async awaitIdleWrites(): Promise<void> {
+    while (this.writeQueues.size > 0) {
+      await Promise.all([...this.writeQueues.values()])
+    }
   }
 }
 

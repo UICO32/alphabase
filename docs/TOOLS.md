@@ -34,30 +34,15 @@
 
 坑：
 
+- 打包产物不要放在项目工作区目录里双击验证（沙箱 ACL 会让 exe 启动即崩），复制到桌面等普通目录再运行
+- DSH shell 里 `pnpm electron:dist` 会卡在 esbuild 临时文件删除 / NSIS 生成，具体绕过见 [lessons-learned.md](lessons-learned.md#本机打包环境踩坑dsh-shell-2026-11-19)
 - `ELECTRON_RUN_AS_NODE=1` 会让 exe 静默退出，构建/启动前必须清除（PowerShell 用 `Start-Process` 隔离环境）
 - 原生依赖 `onnxruntime-node`、`sharp` 走 `asarUnpack`；打包后必须验证 sharp 与自定义媒体协议可用
 - `node scripts/check-bundle-budget.mjs` 只看入口包体积，别用 dev 产物判断
 
 ## 索引工具
 
-**CodeGraph**（毫秒级）→ 日常结构查询 | **GitNexus**（秒级）→ 深度分析
-
-| 场景 | CodeGraph | GitNexus |
-| --- | --- | --- |
-| 查找符号定义 | `codegraph_search` | - |
-| 快速上下文 | `codegraph_context` | - |
-| 调用链追踪 | `codegraph_trace` | - |
-| 几个符号源码 | `codegraph_explore` | - |
-| 改动影响 | `codegraph_impact` | `impact` |
-| 执行流/业务流程 | - | `query` |
-| 跨模块重命名 | - | `rename` |
-| 提交前变更检查 | - | `detect_changes` |
-| API 契约/路由分析 | - | `api_impact` / `route_map` |
-
-- CodeGraph 索引刷新：Claude Code 内编辑自动 sync，外部修改需 `codegraph sync`
-- GitNexus 索引刷新：`node .gitnexus/run.cjs analyze`（会重建索引并重写 CLAUDE.md 底部自动段）
-- GitNexus 硬规则：编辑符号前先 `impact`，提交前 `detect_changes`，HIGH/CRITICAL 风险必须先警告用户，重命名用 `rename` 不用 find-replace
-- 资源：`gitnexus://repo/base/context` 概览 | `/clusters` 功能区 | `/processes` 执行流 | `/process/{name}` 追踪
+按 [共享指引](../AGENTS.md) 使用 CodeGraph。查定义用 `codegraph_search`，查影响用 `codegraph_impact`。索引提示文件过期时只读相关文件，必要时运行 `codegraph sync`。
 
 ## 文档归档与恢复
 

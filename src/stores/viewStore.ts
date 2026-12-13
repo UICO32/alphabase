@@ -6,6 +6,9 @@ interface ViewStore {
   viewMode: ViewMode
   setViewMode: (mode: ViewMode) => void
 
+  /** 画布内唯一的输入目标。侧栏选卡不隐式启动画布编辑器。 */
+  canvasEditingCardId: string | null
+  beginCanvasEdit: (cardId: string, isNew?: boolean) => void
   editingCardId: string | null
   setEditingCardId: (cardId: string | null) => void
   openCardEditor: (cardId: string) => void
@@ -27,6 +30,7 @@ export const useViewStore = create<ViewStore>()(
   (set) => ({
     viewMode: 'board',
     editingCardId: null,
+    canvasEditingCardId: null,
     autoEditCardId: null,
     autoEditCardHasUserInput: false,
     kanbanEditDialogCardId: null,
@@ -34,10 +38,15 @@ export const useViewStore = create<ViewStore>()(
 
     setViewMode: (mode) => set({ viewMode: mode }),
 
-    openCardEditor: (cardId) => set({ editingCardId: cardId }),
-    closeCardEditor: () => set({ editingCardId: null }),
+    beginCanvasEdit: (cardId, isNew = false) => set({
+      editingCardId: cardId,
+      canvasEditingCardId: cardId,
+      ...(isNew && { autoEditCardId: cardId, autoEditCardHasUserInput: false }),
+    }),
+    openCardEditor: (cardId) => set({ editingCardId: cardId, canvasEditingCardId: null }),
+    closeCardEditor: () => set({ editingCardId: null, canvasEditingCardId: null }),
     setEditingCardId: (cardId) => set((state) => (
-      state.editingCardId === cardId ? state : { editingCardId: cardId }
+      state.editingCardId === cardId ? state : { editingCardId: cardId, canvasEditingCardId: null }
     )),
     setAutoEditCardId: (cardId) => set({
       autoEditCardId: cardId,

@@ -55,6 +55,16 @@ test('260px card library keeps its controls on one scrollable track and compacts
   await expect(tags).toBeVisible()
   await expect(relevance).toBeVisible()
   await expect(sync).toBeVisible()
+  await recent.click()
+  const option = page.getByRole('button', { name: '创建时间', exact: true })
+  // Playwright 的 click 会自动滚动溢出的工具栏，先检查真实鼠标落点。
+  await expect.poll(() => option.evaluate(element => {
+    const rect = element.getBoundingClientRect()
+    return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+  })).toBe(true)
+  await option.click()
+  await track.getByRole('button', { name: '创建时间' }).click()
+  await page.getByRole('button', { name: '最近修改', exact: true }).click()
 
   const trackGeometry = await track.evaluate((element) => ({
     clientWidth: element.clientWidth,
@@ -109,4 +119,41 @@ test('260px card library keeps its controls on one scrollable track and compacts
     element.dispatchEvent(new Event('scroll'))
   })
   await expect(header).toHaveAttribute('data-compact', 'false')
+})
+
+test('卡片库按行加载，排序后重置滚动，标签可展开、检索和收起', async ({ page }) => {
+  await enterWorkspaceShell(page)
+  await page.evaluate(async () => {
+    const stores = '/src/stores/'
+    const { useCardStore } = await import(stores + 'cardStore.ts')
+    const { useViewStore } = await import(stores + 'viewStore.ts')
+    const cards = Object.fromEntries(Array.from({ length: 500 }, (_, i) => {
+      const id = 'library-' + i
+      return [id, {
+        id, title: '笔记' + i, color: 'white', tags: ['主题' + (i % 100)],
+        createdAt: 1700000000000 + i, updatedAt: 1700000001000 - i,
+        content: JSON.stringify([{ type: 'paragraph', content: [{ type: 'text', text: '正文' + i, styles: {} }] }]),
+      }]
+    }))
+    useCardStore.setState({ cards, isLoaded: true })
+    useViewStore.getState().setViewMode('cards')
+  })
+  const root = page.getByTestId('card-library-scroll-root').first()
+  const items = root.locator('[data-on-canvas]')
+  await expect(items.first()).toContainText('正文0')
+  expect(await items.count()).toBeLessThan(40)
+  await root.getByRole('button', { name: /展开.*标签/ }).click()
+  await root.getByRole('button', { name: '收起标签' }).click()
+  await root.evaluate(element => { element.scrollTop = element.scrollHeight })
+  await expect(items.last()).toContainText('正文499')
+  expect(await items.count()).toBeLessThan(40)
+  await root.getByRole('button', { name: '最近修改' }).click()
+  await page.getByRole('button', { name: '创建时间', exact: true }).click()
+  await expect(items.first()).toContainText('正文499')
+  await root.getByRole('button', { name: '全部标签' }).click()
+  await page.getByRole('textbox', { name: '搜索标签' }).fill('主题99')
+  await page.locator('.floating-menu-item').filter({ hasText: '#主题99' }).click()
+  await expect(items).toHaveCount(5)
+  await items.first().click()
+  await expect(page.locator('[data-card-dialog-phase="editing"] .ProseMirror')).toContainText('正文499')
 })

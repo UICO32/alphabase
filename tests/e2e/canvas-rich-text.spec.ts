@@ -9,8 +9,7 @@ import { buildLongTextContent, createTempWorkspace, installTestWorkspaceFs } fro
  * 重算整棵卡片树的样式（120 张长文本卡实测 94ms/次）。这里锚定数据契约：
  * 1) 预览态下正文容器不参与布局；
  * 2) 视口相关的 CSS 变量不再写到画布根上；
- * 3) 预览元素自己带逆向缩放变量；
- * 4) 节点容器的淡出改为直接写 opacity。
+ * 3) 预览文本按卡片本地尺寸排版，提交缩放时不再改字号；
  */
 test.describe('rich text canvas zoom cost', () => {
   test('zoom preview stops laying out card bodies and viewport vars stay scoped', async ({ page }) => {
@@ -42,53 +41,46 @@ test.describe('rich text canvas zoom cost', () => {
 
     // 缩小进入缩放预览态（阈值 0.55）：滚轮平滑缩放的第一次事件可能落在画布初始化期间，循环到属性落定。
     for (let attempt = 0; attempt < 4; attempt += 1) {
-      const visible = await page.locator('.density-overview-enabled').getAttribute('data-zoom-preview-visible')
+      const visible = await page.locator('.canvas-root').getAttribute('data-zoom-preview-visible')
       if (visible === 'true') break
       await page.mouse.move(640, 360)
       await page.mouse.wheel(0, 400)
       await page.waitForTimeout(500)
     }
     await expect.poll(
-      async () => page.locator('.density-overview-enabled').getAttribute('data-zoom-preview-visible'),
+      async () => page.locator('.canvas-root').getAttribute('data-zoom-preview-visible'),
       { timeout: 5000 },
     ).toBe('true')
     await page.waitForTimeout(400)
 
     const previewState = await page.evaluate(() => {
-      const canvas = document.querySelector('.density-overview-enabled') as HTMLElement
+      const canvas = document.querySelector('.canvas-root') as HTMLElement
       const body = document.querySelector('.card-preview-content') as HTMLElement
       const zoomPreview = document.querySelector('.zoom-preview') as HTMLElement
-      const nodesLayer = document.querySelector('.react-flow__nodes') as HTMLElement
-      const progress = Number(canvas.dataset.densityOverviewProgress ?? 0)
       return {
         bodyDisplay: getComputedStyle(body).display,
-        rootVars: ['--rf-inv-zoom', '--rf-zoom', '--density-overview-progress']
+        rootVars: ['--rf-inv-zoom', '--rf-zoom']
           .map(name => canvas.style.getPropertyValue(name)),
-        previewInverseZoom: Number(zoomPreview.style.getPropertyValue('--rf-inv-zoom')),
-        nodesLayerOpacity: Number(nodesLayer.style.opacity),
-        progress,
+        previewInverseZoom: zoomPreview.style.getPropertyValue('--rf-inv-zoom'),
       }
     })
 
     // 1) 预览态下正文不参与布局。
     expect(previewState.bodyDisplay).toBe('none')
     // 2) 画布根上不再写继承变量（否则整棵卡片树重算样式）。
-    expect(previewState.rootVars).toEqual(['', '', ''])
-    // 3) 预览元素自己带逆向缩放变量（缩放 < 1 时大于 1）。
-    expect(previewState.previewInverseZoom).toBeGreaterThan(1)
-    // 4) 密度总览淡出走容器 opacity，且与进度一致。
-    expect(previewState.nodesLayerOpacity).toBeCloseTo(1 - previewState.progress, 2)
+    expect(previewState.rootVars).toEqual(['', ''])
+    expect(previewState.previewInverseZoom).toBe('')
 
     // 放大回阈值以上：正文恢复渲染。
     for (let attempt = 0; attempt < 4; attempt += 1) {
-      const visible = await page.locator('.density-overview-enabled').getAttribute('data-zoom-preview-visible')
+      const visible = await page.locator('.canvas-root').getAttribute('data-zoom-preview-visible')
       if (visible === 'false') break
       await page.mouse.move(640, 360)
       await page.mouse.wheel(0, -400)
       await page.waitForTimeout(500)
     }
     await expect.poll(
-      async () => page.locator('.density-overview-enabled').getAttribute('data-zoom-preview-visible'),
+      async () => page.locator('.canvas-root').getAttribute('data-zoom-preview-visible'),
       { timeout: 5000 },
     ).toBe('false')
     await page.waitForTimeout(400)

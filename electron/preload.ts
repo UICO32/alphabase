@@ -38,11 +38,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     selectExternal: () => ipcRenderer.invoke('backup:selectExternal'),
     createAutomatic: (workspacePath: string) => ipcRenderer.invoke('backup:createAutomatic', workspacePath),
     listRecent: (workspacePath: string) => ipcRenderer.invoke('backup:listRecent', workspacePath),
+    inspectCurrent: (workspacePath: string) => ipcRenderer.invoke('backup:inspectCurrent', workspacePath),
     inspectResidue: (workspacePath: string) => ipcRenderer.invoke('backup:inspectResidue', workspacePath),
     exportCurrent: (workspacePath: string) => ipcRenderer.invoke('backup:exportCurrent', workspacePath),
     exportRecent: (workspacePath: string, timestamp: string) => ipcRenderer.invoke('backup:exportRecent', workspacePath, timestamp),
     restoreExternal: (workspacePath: string, sourcePath: string) => ipcRenderer.invoke('backup:restoreExternal', workspacePath, sourcePath),
     restoreRecent: (workspacePath: string, timestamp: string) => ipcRenderer.invoke('backup:restoreRecent', workspacePath, timestamp),
+    repair: (workspacePath: string) => ipcRenderer.invoke('backup:repair', workspacePath),
     openExportDirectory: (directoryPath: string) => ipcRenderer.invoke('backup:openExportDirectory', directoryPath),
   },
   shell: {
@@ -56,7 +58,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   clipper: {
     clip: (url: string, workspacePath?: string) => ipcRenderer.invoke('clipper:clip', { url, workspacePath }),
-    agentReachBrowse: (req: any) => ipcRenderer.invoke('clipper:agentReachBrowse', req),
   },
   flomo: {
     login: (email: string, password: string) => ipcRenderer.invoke('flomo:login', { email, password }),
@@ -149,10 +150,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     auditEvent: (payload: any) => ipcRenderer.invoke('workspace:auditEvent', payload),
   },
   onFlushBeforeClose: (callback: () => Promise<void>) => {
-    ipcRenderer.on('flush-before-close', async () => {
-      await callback()
-      ipcRenderer.invoke('flush-and-close-ready')
-    })
-    return () => ipcRenderer.removeAllListeners('flush-before-close')
+    const listener = async (_event: Electron.IpcRendererEvent, requestId: number) => {
+      let error: string | undefined
+      try {
+        await callback()
+      } catch (err) {
+        error = String(err)
+      }
+      ipcRenderer.send('flush-and-close-ready', requestId, error)
+    }
+    ipcRenderer.on('flush-before-close', listener)
+    return () => ipcRenderer.removeListener('flush-before-close', listener)
   },
 })

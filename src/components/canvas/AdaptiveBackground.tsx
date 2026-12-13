@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useRef } from 'react'
 import { useStoreApi, type Viewport } from '@xyflow/react'
 
 export type GridPattern = 'cross' | 'dot' | 'circle' | 'triangle'
@@ -18,50 +18,6 @@ function stepOpacity(z: number, min: number, mid: number) {
   return (z - min) / (mid - min)
 }
 
-/** 每层网格在给定缩放下的间距/半格偏移/透明度。 */
-function getGridLayers(zoom: number) {
-  return gridSteps.map((gs) => {
-    const gap = gs.step * BASE_GAP * zoom
-    return { gap, offset: gap / 2, opacity: stepOpacity(zoom, gs.min, gs.mid) }
-  })
-}
-
-function PatternShape({ pattern, color, cx, cy }: {
-  pattern: GridPattern
-  color: string
-  cx: number
-  cy: number
-}) {
-  switch (pattern) {
-    case 'cross': {
-      const arm = 6
-      const w = 0.25
-      return (
-        <g>
-          <rect x={cx - arm / 2} y={cy - w / 2} width={arm} height={w} fill={color} />
-          <rect x={cx - w / 2} y={cy - arm / 2} width={w} height={arm} fill={color} />
-        </g>
-      )
-    }
-    case 'dot':
-      return <rect x={cx - 0.5} y={cy - 0.5} width={1} height={1} fill={color} />
-    case 'circle':
-      return <circle cx={cx} cy={cy} r={1} fill={color} />
-    case 'triangle': {
-      const r = 1.5
-      const h = r * Math.sqrt(3)
-      const top = cy - h * 2 / 3
-      const bottom = cy + h / 3
-      return (
-        <polygon
-          points={`${cx},${top} ${cx - r},${bottom} ${cx + r},${bottom}`}
-          fill={color}
-        />
-      )
-    }
-  }
-}
-
 interface AdaptiveBackgroundProps {
   color: string
   pattern?: GridPattern
@@ -69,118 +25,90 @@ interface AdaptiveBackgroundProps {
   frameSchedulerRef?: { current: (() => void) | null }
 }
 
-const patternId = 'hepta-grid-pattern'
+// 同一层的标记合并为一次填充，避免每帧重建四层全屏 SVG pattern。
+function paintGrid(ctx: CanvasRenderingContext2D, width: number, height: number,
+  viewport: Viewport, pattern: GridPattern, color: string) {
+  ctx.clearRect(0, 0, width, height)
+  ctx.fillStyle = color
+  for (const { min, mid, step } of gridSteps) {
+    const opacity = stepOpacity(viewport.zoom, min, mid)
+    if (!opacity) continue
+    const gap = step * BASE_GAP * viewport.zoom
+    const x0 = viewport.x % gap
+    const y0 = viewport.y % gap
+    ctx.globalAlpha = opacity
+    ctx.beginPath()
+    for (let y = y0; y <= height + 3; y += gap) {
+      for (let x = x0; x <= width + 3; x += gap) {
+        switch (pattern) {
+          case 'cross':
+            ctx.rect(x - 3, y - 0.125, 6, 0.25)
+            ctx.rect(x - 0.125, y - 3, 0.25, 6)
+            break
+          case 'dot':
+            ctx.rect(x - 0.5, y - 0.5, 1, 1)
+            break
+          case 'circle':
+            ctx.moveTo(x + 1, y)
+            ctx.arc(x, y, 1, 0, Math.PI * 2)
+            break
+          case 'triangle':
+            ctx.moveTo(x, y - Math.sqrt(3))
+            ctx.lineTo(x - 1.5, y + Math.sqrt(3) / 2)
+            ctx.lineTo(x + 1.5, y + Math.sqrt(3) / 2)
+            ctx.closePath()
+        }
+      }
+    }
+    ctx.fill()
+  }
+}
 
-/**
- * 只做绘制的网格层。
- *
- * 这里不订阅 React Flow 的 transform：平移/缩放的每一帧由画布通过 frameSchedulerRef
- * 调 renderViewport 直接改 SVG 属性。React 只在 color/pattern 变化时重渲染，
- * 避免视口每帧变化都带着整棵 SVG 树重渲染。
- */
 export const AdaptiveBackground = memo(function AdaptiveBackground({
-  color,
-  pattern = 'cross',
-  visualViewportRef,
-  frameSchedulerRef,
+  color, pattern = 'cross', visualViewportRef, frameSchedulerRef,
 }: AdaptiveBackgroundProps) {
-  // 不订阅 transform，只在挂载时读一次首帧需要的视口。
   const store = useStoreApi()
-  const [initialViewport] = useState<Viewport>(() => {
-    const [x, y, zoom] = store.getState().transform
-    return { x, y, zoom }
-  })
-  const initialLayers = useMemo(() => getGridLayers(initialViewport.zoom), [initialViewport.zoom])
-  const svgRef = useRef<SVGSVGElement>(null)
-  const patternRefs = useRef<Array<SVGPatternElement | null>>([])
-  const shapeRefs = useRef<Array<SVGGElement | null>>([])
+  const ref = useRef<HTMLCanvasElement>(null)
 
-  const renderViewport = useCallback((viewport: Viewport) => {
-    const svg = svgRef.current
-    if (!svg) return
-
-    getGridLayers(viewport.zoom).forEach((layer, index) => {
-      const patternElement = patternRefs.current[index]
-      const shapeElement = shapeRefs.current[index]
-      if (!patternElement || !shapeElement) return
-
-      patternElement.setAttribute('x', String(viewport.x % layer.gap))
-      patternElement.setAttribute('y', String(viewport.y % layer.gap))
-      patternElement.setAttribute('width', String(layer.gap))
-      patternElement.setAttribute('height', String(layer.gap))
-      patternElement.setAttribute('patternTransform', `translate(-${layer.offset},-${layer.offset})`)
-      shapeElement.setAttribute('transform', `translate(${layer.offset},${layer.offset})`)
-      shapeElement.setAttribute('opacity', String(layer.opacity))
-    })
-  }, [])
-
-  useEffect(() => {
-    renderViewport(visualViewportRef?.current ?? initialViewport)
-  }, [renderViewport, initialViewport, visualViewportRef])
-
-  useEffect(() => {
-    if (!frameSchedulerRef) return
-    const renderVisualViewport = () => {
-      const viewport = visualViewportRef?.current
-      if (viewport) renderViewport(viewport)
+  useLayoutEffect(() => {
+    const canvas = ref.current
+    const ctx = canvas?.getContext('2d')
+    if (!canvas || !ctx) return
+    let width = 0
+    let height = 0
+    let previous: Viewport | null = null
+    const draw = () => {
+      const [x, y, zoom] = store.getState().transform
+      const viewport = visualViewportRef?.current ?? { x, y, zoom }
+      if (!(viewport.zoom >= 0.1) || !width || !height) return
+      if (previous && previous.x === viewport.x && previous.y === viewport.y && previous.zoom === viewport.zoom) return
+      paintGrid(ctx, width, height, viewport, pattern, color)
+      previous = viewport
     }
-    frameSchedulerRef.current = renderVisualViewport
+    const resize = () => {
+      width = canvas.clientWidth
+      height = canvas.clientHeight
+      const ratio = window.devicePixelRatio || 1
+      canvas.width = Math.round(width * ratio)
+      canvas.height = Math.round(height * ratio)
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
+      previous = null
+      draw()
+    }
+    const observer = new ResizeObserver(resize)
+    observer.observe(canvas)
+    resize()
+    window.addEventListener('resize', resize)
+    if (frameSchedulerRef) frameSchedulerRef.current = draw
     return () => {
-      if (frameSchedulerRef.current === renderVisualViewport) frameSchedulerRef.current = null
+      observer.disconnect()
+      window.removeEventListener('resize', resize)
+      if (frameSchedulerRef?.current === draw) frameSchedulerRef.current = null
     }
-  }, [frameSchedulerRef, renderViewport, visualViewportRef])
-
-  const containerStyle = useMemo(() => ({
-    position: 'absolute' as const,
-    top: 0,
-    left: 0,
-    width: '100%',
-    height: '100%',
-    pointerEvents: 'none' as const,
-    zIndex: -1,
-  }), [])
+  }, [color, pattern, visualViewportRef, frameSchedulerRef, store])
 
   return (
-    <svg ref={svgRef} className="react-flow__background" style={containerStyle}>
-      {gridSteps.map((_gs, index) => {
-        const layer = initialLayers[index]
-        return (
-          <pattern
-            key={`${patternId}-grid-${index}`}
-            ref={(element) => { patternRefs.current[index] = element }}
-            id={`${patternId}-grid-${index}`}
-            x={String(initialViewport.x % layer.gap)}
-            y={String(initialViewport.y % layer.gap)}
-            width={layer.gap}
-            height={layer.gap}
-            patternUnits="userSpaceOnUse"
-            patternTransform={`translate(-${layer.offset},-${layer.offset})`}
-          >
-            <g
-              ref={(element) => { shapeRefs.current[index] = element }}
-              transform={`translate(${layer.offset},${layer.offset})`}
-              opacity={layer.opacity}
-            >
-              <PatternShape
-                pattern={pattern}
-                color={color}
-                cx={0}
-                cy={0}
-              />
-            </g>
-          </pattern>
-        )
-      })}
-      {gridSteps.map((_gs, index) => (
-        <rect
-          key={`${patternId}-grid-${index}-rect`}
-          x="0"
-          y="0"
-          width="100%"
-          height="100%"
-          fill={`url(#${patternId}-grid-${index})`}
-        />
-      ))}
-    </svg>
+    <canvas ref={ref} aria-hidden="true" className="react-flow__background"
+      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: -1 }} />
   )
 })

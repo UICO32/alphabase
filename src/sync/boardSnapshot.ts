@@ -1,5 +1,10 @@
 import type { Edge, Node } from '@xyflow/react'
-import type { SerializableBoardData } from './boardPatch'
+import type { BoardEdge, BoardNode } from '../utils/workspace/types'
+
+export interface SerializableBoardData {
+  nodes: BoardNode[]
+  edges: BoardEdge[]
+}
 
 export function serializeBoardData(nodes: Node[], edges: Edge[]): SerializableBoardData {
   return {

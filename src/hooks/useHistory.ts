@@ -1,6 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
 import type { Node, Edge } from '@xyflow/react'
-import type { GlobalCard } from '../stores/cardStore'
 
 const MAX_HISTORY_BYTES = 5 * 1024 * 1024 // 5MB
 
@@ -11,9 +10,6 @@ function estimateSize(nodes: Node[], edges: Edge[]): number {
 export interface HistoryEntry {
   nodes: Node[]
   edges: Edge[]
-  deletedCardsContent?: Record<string, GlobalCard>
-  /** @internal 内存估算，不序列化 */
-  _size?: number
 }
 
 interface UseHistoryOptions {
@@ -23,72 +19,55 @@ interface UseHistoryOptions {
 interface UseHistoryReturn {
   canUndo: boolean
   canRedo: boolean
-  record: (entry: Omit<HistoryEntry, never>) => void
-  undo: () => HistoryEntry | null
-  redo: () => HistoryEntry | null
+  record: (entry: HistoryEntry) => void
+  undo: (current: HistoryEntry) => HistoryEntry | null
+  redo: (current: HistoryEntry) => HistoryEntry | null
   clear: () => void
 }
 
-export function useHistory(options: UseHistoryOptions = {}): UseHistoryReturn {
-  const { maxHistory = 20 } = options
-  const historyRef = useRef<HistoryEntry[]>([])
-  const indexRef = useRef<number>(-1)
+// 只在操作前存快照。撤销和重做时把现场移入对侧栈，不依赖 React 提交后的定时器。
+export function useHistory({ maxHistory = 20 }: UseHistoryOptions = {}): UseHistoryReturn {
+  const past = useRef<HistoryEntry[]>([])
+  const future = useRef<HistoryEntry[]>([])
   const [canUndo, setCanUndo] = useState(false)
   const [canRedo, setCanRedo] = useState(false)
 
-  const updateState = useCallback(() => {
-    const canUndoNow = indexRef.current >= 0
-    const canRedoNow = indexRef.current < historyRef.current.length - 1
-    setCanUndo(canUndoNow)
-    setCanRedo(canRedoNow)
+  const refresh = useCallback(() => {
+    setCanUndo(past.current.length > 0)
+    setCanRedo(future.current.length > 0)
   }, [])
 
-  const record = useCallback((entry: Omit<HistoryEntry, never>) => {
-    const sizedEntry = { ...entry, _size: estimateSize(entry.nodes, entry.edges) } as HistoryEntry
-    if (indexRef.current < historyRef.current.length - 1) {
-      historyRef.current = historyRef.current.slice(0, indexRef.current + 1)
+  const push = useCallback((stack: HistoryEntry[], entry: HistoryEntry) => {
+    stack.push(entry)
+    let bytes = stack.reduce((sum, item) => sum + estimateSize(item.nodes, item.edges), 0)
+    while (stack.length > maxHistory || (stack.length > 2 && bytes > MAX_HISTORY_BYTES)) {
+      const removed = stack.shift()
+      if (!removed) break
+      bytes -= estimateSize(removed.nodes, removed.edges)
     }
-    historyRef.current.push(sizedEntry)
-    if (historyRef.current.length > maxHistory) {
-      historyRef.current.shift()
-      indexRef.current--
-    }
-    // 内存上限检查：超限时从头部移除旧条目，至少保留 2 条
-    const totalBytes = historyRef.current.reduce((sum, e) => sum + (e._size || 0), 0)
-    if (totalBytes > MAX_HISTORY_BYTES && historyRef.current.length > 2) {
-      while (historyRef.current.length > 2) {
-        const removed = historyRef.current.shift()
-        indexRef.current--
-        if (!removed) break
-        const newTotal = historyRef.current.reduce((sum, e) => sum + (e._size || 0), 0)
-        if (newTotal <= MAX_HISTORY_BYTES) break
-      }
-    }
-    indexRef.current = historyRef.current.length - 1
-    updateState()
-  }, [maxHistory, updateState])
+  }, [maxHistory])
 
-  const undo = useCallback((): HistoryEntry | null => {
-    if (indexRef.current <= 0) return null
-    indexRef.current--
-    const entry = historyRef.current[indexRef.current]
-    updateState()
+  const record = useCallback((entry: HistoryEntry) => {
+    push(past.current, entry)
+    future.current = []
+    refresh()
+  }, [push, refresh])
+
+  const move = useCallback((from: HistoryEntry[], to: HistoryEntry[], current: HistoryEntry) => {
+    const entry = from.pop()
+    if (!entry) return null
+    push(to, current)
+    refresh()
     return entry
-  }, [updateState])
+  }, [push, refresh])
 
-  const redo = useCallback((): HistoryEntry | null => {
-    if (indexRef.current >= historyRef.current.length - 1) return null
-    indexRef.current++
-    const entry = historyRef.current[indexRef.current]
-    updateState()
-    return entry
-  }, [updateState])
-
+  const undo = useCallback((current: HistoryEntry) => move(past.current, future.current, current), [move])
+  const redo = useCallback((current: HistoryEntry) => move(future.current, past.current, current), [move])
   const clear = useCallback(() => {
-    historyRef.current = []
-    indexRef.current = -1
-    updateState()
-  }, [updateState])
+    past.current = []
+    future.current = []
+    refresh()
+  }, [refresh])
 
   return { canUndo, canRedo, record, undo, redo, clear }
 }

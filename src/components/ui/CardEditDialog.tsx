@@ -10,13 +10,8 @@ import { CardEditorEntry } from '../editor/CardEditorEntry'
 import { editorTrace } from '../editor/editorTrace'
 import { Dialog, DialogContent, DialogTitle } from './shadcn/dialog'
 
-type DialogPhase = 'morphing' | 'settling' | 'editing'
-const MORPH_FALLBACK_MS = 420
-const DIALOG_PHASE_ORDER: Record<DialogPhase, number> = {
-  morphing: 0,
-  settling: 1,
-  editing: 2,
-}
+type DialogPhase = 'morphing' | 'editing'
+const MORPH_FALLBACK_MS = 210
 
 interface CardEditDialogProps {
   cardId: string
@@ -39,7 +34,6 @@ export function CardEditDialog({ cardId, sourceRect, onClose }: CardEditDialogPr
   const [open, setOpen] = useState(true)
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [phase, setPhase] = useState<DialogPhase>(() => prefersReducedMotion ? 'editing' : 'morphing')
-  const phaseRef = useRef(phase)
   const initialDialogTraceRef = useRef({
     cardPresent: Boolean(card),
     contentLength: card?.content.length ?? 0,
@@ -50,20 +44,6 @@ export function CardEditDialog({ cardId, sourceRect, onClose }: CardEditDialogPr
   useEffect(() => () => {
     if (closeTimerRef.current !== null) clearTimeout(closeTimerRef.current)
   }, [])
-
-  const advancePhase = useCallback((nextPhase: DialogPhase, reason: string) => {
-    const currentPhase = phaseRef.current
-    const accepted = DIALOG_PHASE_ORDER[nextPhase] > DIALOG_PHASE_ORDER[currentPhase]
-    editorTrace(traceLabel, 'dialog-phase-transition-requested', {
-      from: currentPhase,
-      to: nextPhase,
-      reason,
-      accepted,
-    })
-    if (!accepted) return
-    phaseRef.current = nextPhase
-    setPhase(nextPhase)
-  }, [traceLabel])
 
   useEffect(() => {
     editorTrace(traceLabel, 'dialog-mounted', {
@@ -81,38 +61,15 @@ export function CardEditDialog({ cardId, sourceRect, onClose }: CardEditDialogPr
   }, [cardId, prefersReducedMotion, sourceRect, traceLabel])
 
   useEffect(() => {
-    if (phase !== 'morphing') return
+    if (!open || phase !== 'morphing') return
     const timer = window.setTimeout(() => {
       editorTrace(traceLabel, 'dialog-morph-fallback-fired')
-      advancePhase('settling', 'morph-fallback')
+      setPhase('editing')
     }, MORPH_FALLBACK_MS)
     return () => {
       window.clearTimeout(timer)
     }
-  }, [advancePhase, phase, traceLabel])
-
-  useEffect(() => {
-    if (phase !== 'settling') return
-
-    let idleId: number | null = null
-    const frameId = window.requestAnimationFrame(() => {
-      idleId = window.requestIdleCallback(
-        (deadline) => {
-          editorTrace(traceLabel, 'dialog-editor-idle-fired', {
-            didTimeout: deadline.didTimeout,
-            timeRemaining: Number(deadline.timeRemaining().toFixed(2)),
-          })
-          advancePhase('editing', 'idle-editor-mount')
-        },
-        { timeout: 240 },
-      )
-    })
-
-    return () => {
-      window.cancelAnimationFrame(frameId)
-      if (idleId !== null) window.cancelIdleCallback(idleId)
-    }
-  }, [advancePhase, phase, traceLabel])
+  }, [open, phase, traceLabel])
 
   const handleMorphEnd = useCallback((event: React.AnimationEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) return
@@ -121,7 +78,7 @@ export function CardEditDialog({ cardId, sourceRect, onClose }: CardEditDialogPr
         animationName: event.animationName,
         elapsedTimeMs: Number((event.elapsedTime * 1000).toFixed(2)),
       })
-      advancePhase('settling', 'morph-animation-end')
+      setPhase('editing')
       return
     }
     // 关闭动画结束 → 立即卸载（与 setTimeout 兜底相比无间隙，动画不顿挫）
@@ -129,7 +86,7 @@ export function CardEditDialog({ cardId, sourceRect, onClose }: CardEditDialogPr
       if (closeTimerRef.current !== null) clearTimeout(closeTimerRef.current)
       onClose()
     }
-  }, [advancePhase, onClose, traceLabel])
+  }, [onClose, traceLabel])
 
   const handleChange = useCallback((content: string) => {
     clearProseMirrorSuppression(cardId)

@@ -2,6 +2,7 @@ import { readJSON, writeJSON, exists, readdir, readDirFiles, mkdir, deleteFile, 
 import type { BoardManifest, BoardMeta, BoardSnapshot, CardFile, TrashFile, WorkspaceMetadata, ConflictDiffItem, ProjectData } from '../utils/workspace/types'
 import { listFileSystemBackups, restoreFromBackup } from '../stores/backupStore'
 import { auditWorkspaceEvent } from '../utils/workspace/audit'
+import { isWorkspaceRecord } from '../utils/workspace/records'
 
 export class WorkspaceService {
   private workspacePath: string = ''
@@ -19,9 +20,12 @@ export class WorkspaceService {
   async loadManifest(): Promise<BoardManifest> {
     const manifestPath = `${this.workspacePath}/boards/_manifest.json`
     if (await exists(manifestPath)) {
-      return await readJSON<BoardManifest>(manifestPath)
+      const manifest = await readJSON<BoardManifest>(manifestPath)
+      if (!isWorkspaceRecord('boards', '_manifest.json', manifest)) throw new Error('画板清单格式异常，请修复工作区')
+      return manifest
     }
 
+    if (await exists(manifestPath + '.tmp')) throw new Error('画板清单写入中断，请先修复工作区')
     const boardsDir = `${this.workspacePath}/boards`
     if (!(await exists(boardsDir))) await mkdir(boardsDir)
 
@@ -72,51 +76,34 @@ export class WorkspaceService {
     const path = `${this.workspacePath}/boards/${boardId}.json`
     if (!(await exists(path))) return null
     const data = await readJSON<BoardSnapshot>(path)
-    // Handle legacy v1 format migration
-    if ((data as unknown as Record<string, unknown>).version !== 2) {
-      return this.migrateLegacyBoard(data as unknown as Record<string, unknown>)
-    }
+    if (!isWorkspaceRecord('boards', boardId + '.json', data)) throw new Error(`画板格式不支持或损坏：${boardId}`)
     return data
   }
 
-  async loadAllBoards(): Promise<Map<string, BoardSnapshot>> {
-    const dir = `${this.workspacePath}/boards`
-    const result = new Map<string, BoardSnapshot>()
-
-    const batchResult = await readDirFiles(dir)
-    if (batchResult) {
-      for (const [filename, content] of Object.entries(batchResult)) {
-        if (filename === '_manifest.json' || !filename.endsWith('.json')) continue
-        const boardId = filename.replace('.json', '')
-        try {
-          const data = JSON.parse(content) as BoardSnapshot
-          if ((data as unknown as Record<string, unknown>).version !== 2) {
-            const migrated = this.migrateLegacyBoard(data as unknown as Record<string, unknown>)
-            result.set(boardId, migrated)
-          } else {
-            result.set(boardId, data)
-          }
-        } catch { /* skip invalid */ }
-      }
-      return result
-    }
-
-    // Fallback
+  private async readRecords<T>(directory: string, accepts: (file: string) => boolean): Promise<Map<string, T>> {
+    const dir = `${this.workspacePath}/${directory}`
+    const result = new Map<string, T>()
     if (!(await exists(dir))) return result
-    const files = await readdir(dir)
+    const batch = await readDirFiles(dir)
+    const files = batch ? Object.keys(batch) : await readdir(dir)
     for (const file of files) {
-      if (!file.endsWith('.json') || file === '_manifest.json') continue
-      const boardId = file.replace('.json', '')
+      if (file.endsWith('.json.tmp')) throw new Error(`发现中断的写入 ${directory}/${file}，请先修复工作区`)
+      if (!accepts(file)) continue
       try {
-        const data = await readJSON<BoardSnapshot>(`${dir}/${file}`)
-        if ((data as unknown as Record<string, unknown>).version !== 2) {
-          result.set(boardId, this.migrateLegacyBoard(data as unknown as Record<string, unknown>))
-        } else {
-          result.set(boardId, data)
-        }
-      } catch { /* skip */ }
+        const data = batch ? JSON.parse(batch[file]) as T : await readJSON<T>(`${dir}/${file}`)
+        if (!isWorkspaceRecord(directory, file, data)) throw new Error('格式不支持或内容不完整')
+        result.set(file.slice(0, -5), data)
+      } catch (error) {
+        const wrapped = new Error(`读取 ${directory}/${file} 失败，请修复工作区。\n${String(error)}`)
+        Object.defineProperty(wrapped, 'cause', { value: error })
+        throw wrapped
+      }
     }
     return result
+  }
+
+  loadAllBoards(): Promise<Map<string, BoardSnapshot>> {
+    return this.readRecords('boards', file => file.endsWith('.json') && file !== '_manifest.json')
   }
 
   async saveBoard(boardId: string, snapshot: BoardSnapshot): Promise<void> {
@@ -134,41 +121,8 @@ export class WorkspaceService {
     return data
   }
 
-  async loadAllProjects(): Promise<Map<string, ProjectData>> {
-    const dir = `${this.workspacePath}/projects`
-    if (!(await exists(dir))) return new Map()
-
-    const batchResult = await readDirFiles(dir)
-    if (batchResult) {
-      const result = new Map<string, ProjectData>()
-      for (const [filename, content] of Object.entries(batchResult)) {
-        if (!filename.endsWith('.json')) continue
-        const boardId = filename.replace('.json', '')
-        try {
-          const data = JSON.parse(content) as ProjectData
-          if (data && data.version === 1 && data.boardId === boardId) {
-            result.set(boardId, data)
-          }
-        } catch { /* skip invalid */ }
-      }
-      return result
-    }
-
-    // Fallback to individual reads
-    if (!(await exists(dir))) return new Map()
-    const files = await readdir(dir)
-    const result = new Map<string, ProjectData>()
-    for (const file of files) {
-      if (!file.endsWith('.json')) continue
-      const boardId = file.replace('.json', '')
-      try {
-        const data = await readJSON<ProjectData>(`${dir}/${file}`)
-        if (data && data.version === 1) {
-          result.set(boardId, data)
-        }
-      } catch { /* skip */ }
-    }
-    return result
+  loadAllProjects(): Promise<Map<string, ProjectData>> {
+    return this.readRecords('projects', file => file.endsWith('.json'))
   }
 
   async saveProject(data: ProjectData): Promise<void> {
@@ -193,33 +147,8 @@ export class WorkspaceService {
   }
 
   async loadAllCards(): Promise<CardFile[]> {
-    const dir = `${this.workspacePath}/cards`
-    if (!(await exists(dir))) return []
-
-    // Use batch read for better IPC performance
-    const batchResult = await readDirFiles(dir)
-    if (batchResult) {
-      const cards: CardFile[] = []
-      for (const [, content] of Object.entries(batchResult)) {
-        try {
-          const card = JSON.parse(content) as CardFile
-          if (card && card.id) {
-            cards.push(card)
-          }
-        } catch { /* skip invalid JSON */ }
-      }
-      return cards
-    }
-
-    // Fallback to individual reads if batch read not available
-    const files = await readdir(dir)
-    const jsonFiles = files.filter((f) => f.endsWith('.json'))
-    const results = await Promise.all(
-      jsonFiles.map(file =>
-        readJSON<CardFile>(`${dir}/${file}`).catch(() => null)
-      )
-    )
-    return results.filter((c): c is CardFile => c !== null)
+    const cards = await this.readRecords<CardFile>('cards', file => file.endsWith('.json'))
+    return [...cards.values()]
   }
 
   async saveCard(card: CardFile): Promise<void> {
@@ -238,32 +167,8 @@ export class WorkspaceService {
   // --- Trash ---
 
   async loadAllTrash(): Promise<TrashFile[]> {
-    const dir = `${this.workspacePath}/trash`
-    if (!(await exists(dir))) return []
-
-    const batchResult = await readDirFiles(dir)
-    if (batchResult) {
-      const items: TrashFile[] = []
-      for (const [filename, content] of Object.entries(batchResult)) {
-        if (!filename.endsWith('.trash.json')) continue
-        try {
-          const item = JSON.parse(content) as TrashFile
-          if (item && item.cardId) {
-            items.push(item)
-          }
-        } catch { /* skip invalid JSON */ }
-      }
-      return items
-    }
-
-    const files = await readdir(dir)
-    const jsonFiles = files.filter((f) => f.endsWith('.trash.json'))
-    const results = await Promise.all(
-      jsonFiles.map(file =>
-        readJSON<TrashFile>(`${dir}/${file}`).catch(() => null)
-      )
-    )
-    return results.filter((i): i is TrashFile => i !== null)
+    const trash = await this.readRecords<TrashFile>('trash', file => file.endsWith('.trash.json'))
+    return [...trash.values()]
   }
 
   async cleanExpiredTrash(): Promise<number> {
@@ -278,6 +183,11 @@ export class WorkspaceService {
         const item = await readJSON<TrashFile>(`${dir}/${file}`)
         if (item.expiresAt <= now) {
           await deleteFile(`${dir}/${file}`)
+          // 画板条目到期时连同快照与项目元数据一起清理；卡片文件由卡片同步负责。
+          if (item.kind === 'board') {
+            await deleteFile(`${this.workspacePath}/boards/${item.cardId}.json`).catch(() => {})
+            await deleteFile(`${this.workspacePath}/projects/${item.cardId}.json`).catch(() => {})
+          }
           cleaned++
         }
       } catch {
@@ -292,15 +202,11 @@ export class WorkspaceService {
   async loadMetadata(): Promise<WorkspaceMetadata | null> {
     const path = `${this.workspacePath}/_metadata.json`
     if (!(await exists(path))) return null
-    try {
-      const data = await readJSON<WorkspaceMetadata>(path)
-      if (data.version !== 1) {
-        return null
-      }
-      return data
-    } catch {
-      return null
+    const data = await readJSON<WorkspaceMetadata>(path)
+    if (!isWorkspaceRecord('metadata', '_metadata.json', data)) {
+      throw new Error('工作区元数据异常，请先修复工作区')
     }
+    return data
   }
 
   async saveMetadata(metadata: WorkspaceMetadata): Promise<void> {
@@ -467,14 +373,12 @@ export class WorkspaceService {
           }
           actions.push(`Backup restore from ${newest.timestamp} failed: ${result.error || 'unknown error'}`)
         }
-        // 回退到裁剪逻辑
       }
 
-      // 2. 局部丢失：移除 manifest 中文件缺失的 board 条目
-      for (const board of missingBoards) {
-        const idx = manifest.boards.findIndex(b => b.id === board.id)
-        if (idx !== -1) manifest.boards.splice(idx, 1)
-        actions.push(`Removed board ${board.id} from manifest (file missing)`)
+      // 保留名称、顺序和缺失引用，供客户端修复；不能把不完整的目录固化为新基线。
+      if (missingBoards.length) {
+        actions.push(`Missing boards: ${missingBoards.map(board => board.id).join(', ')}`)
+        return { repaired: false, actions }
       }
     }
 
@@ -509,17 +413,5 @@ export class WorkspaceService {
     }
 
     return { repaired: false, actions }
-  }
-
-  // --- Legacy Migration ---
-
-  private migrateLegacyBoard(_legacy: Record<string, unknown>): BoardSnapshot {
-    // TODO: Implement legacy tldraw snapshot to BoardSnapshot migration
-    return {
-      version: 2,
-      nodes: [],
-      edges: [],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    }
   }
 }

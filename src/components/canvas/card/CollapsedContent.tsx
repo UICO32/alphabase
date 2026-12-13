@@ -8,8 +8,7 @@ export function CollapsedContent({ body, isEmpty, textColor }: CollapsedContentP
 
   return (
     <div
-      className="flex flex-col justify-center overflow-hidden px-3"
-      style={{ height: 'calc(100% - 28px)', minWidth: 0 }}
+      className="flex min-h-0 min-w-0 flex-1 flex-col justify-center overflow-hidden px-4 pb-2"
     >
       {(body || isEmpty) && (
         <span

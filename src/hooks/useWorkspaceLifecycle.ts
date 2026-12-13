@@ -5,6 +5,7 @@ import { useEvent } from './useEvent'
 import { serializeBoardData } from '../sync/boardSnapshot'
 import { getActiveSyncEngine } from '../sync/syncEngineRef'
 import { markBoardHydrated } from '../sync/boardHydration'
+import { normalizeFrameLayout } from '../components/canvas/utils/frameLayouts'
 import { DEFAULT_BOARD_VIEWPORT, getPersistedBoardViewport, type BoardViewport } from '../utils/workspace/types'
 
 interface UseWorkspaceLifecycleOptions {
@@ -83,7 +84,7 @@ export function useWorkspaceLifecycle({
       for (const n of loaded) {
         if (n.type === 'frame') {
           const layout = (n.data as Record<string, unknown>).layout
-          frameLayoutById.set(n.id, (layout as string) ?? 'free')
+          frameLayoutById.set(n.id, normalizeFrameLayout(layout))
         }
       }
 

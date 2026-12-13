@@ -91,12 +91,16 @@ export interface TrashFile {
   id: string
   cardId: string
   title: string
+  /** 回收站条目类型；旧文件没有该字段时按卡片处理。 */
+  kind?: 'card' | 'board'
   deletedAt: number
   expiresAt: number
   content: string
   color: string
   variant?: string
   createdAt: number
+  updatedAt?: number
+  isProject?: boolean
   enforceInitialHeading?: boolean
   fixedHeight?: boolean
   collapsed?: boolean

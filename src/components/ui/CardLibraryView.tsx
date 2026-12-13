@@ -1,6 +1,8 @@
-import { useState, useMemo, useEffect, useRef, useCallback, memo } from 'react'
+import { useLayoutEffect, useState, useMemo, useEffect, useRef, useCallback, memo } from 'react'
 import { createPortal } from 'react-dom'
-import { useFloating, useClick, useDismiss, useInteractions, offset, flip } from '@floating-ui/react'
+import { useFloating, useClick, useDismiss, useInteractions, autoUpdate, offset, flip, shift, FloatingPortal } from '@floating-ui/react'
+import { useLibraryGrid } from './cardLibraryGrid'
+import { orderedCards } from './cardLibraryIndex'
 import { useCardStore } from '../../stores/cardStore'
 import { useBoardStore } from '../../stores/boardStore'
 import { useCanvasPresenceStore } from '../../stores/canvasPresenceStore'
@@ -21,7 +23,13 @@ interface CardLibraryViewProps {
   compact?: boolean
 }
 
-const COMPACT_CARD_RENDER_LIMIT = 80
+const TAG_PAGE = 24
+const menuPosition = {
+  strategy: 'fixed' as const,
+  placement: 'bottom-start' as const,
+  whileElementsMounted: autoUpdate,
+  middleware: [offset(4), flip(), shift({ padding: 8 })],
+}
 let hasStartedInitialCardReveal = false
 
 type OrdinarySortBy = Exclude<SortBy, 'related'>
@@ -33,6 +41,7 @@ const SORT_OPTIONS: { value: OrdinarySortBy; label: string }[] = [
 ]
 
 function extractImages(html: string): string[] {
+  if (!/<img\b/i.test(html)) return []
   try {
     const parser = new DOMParser()
     const doc = parser.parseFromString(html, 'text/html')
@@ -75,11 +84,10 @@ const CardItem = memo(function CardItem({
   score: number | undefined
   isOnCanvas: boolean
   onDragStart: (e: React.DragEvent, cardId: string) => void
-  onClick: (e: React.MouseEvent) => void
+  onClick: (e: React.MouseEvent, cardId: string, isOnCanvas: boolean) => void
 }) {
   const previewHTML = card.previewHTML || useCardStore.getState().getPreviewHTML(card.id) || ''
   const [failedImages, setFailedImages] = useState<Set<number>>(new Set())
-  const images = useMemo(() => extractImages(previewHTML), [previewHTML])
   const preview = useMemo(
     () => buildCardPreviewSemantics({
       content: card.content,
@@ -88,6 +96,7 @@ const CardItem = memo(function CardItem({
     }),
     [card.content, card.title, previewHTML],
   )
+  const images = useMemo(() => extractImages(preview.bodyHTML), [preview.bodyHTML])
   const textHTML = useMemo(() => stripImages(preview.bodyHTML), [preview.bodyHTML])
   const relativeTime = formatRelativeTime(card.updatedAt ?? card.createdAt)
   const visibleImages = images.slice(0, 3).filter((_, i) => !failedImages.has(i))
@@ -149,7 +158,7 @@ const CardItem = memo(function CardItem({
         el.classList.add('card-item-returning')
         el.addEventListener('animationend', () => el.classList.remove('card-item-returning'), { once: true })
       }}
-      onClick={onClick}
+      onClick={event => onClick(event, card.id, isOnCanvas)}
       className={`group relative flex cursor-pointer flex-col overflow-hidden rounded-lg border border-line-default bg-surface-card p-2.5 transition-all duration-200 ${
         isOnCanvas
           ? 'cursor-default opacity-[0.48] grayscale-[0.55] hover:border-line-default'
@@ -263,6 +272,9 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
   const [sortMenuOpen, setSortMenuOpen] = useState(false)
   const [tagMenuOpen, setTagMenuOpen] = useState(false)
+  const [tagLimit, setTagLimit] = useState(8)
+  const [menuLimit, setMenuLimit] = useState(TAG_PAGE)
+  const [tagQuery, setTagQuery] = useState('')
   const [isInitialReveal, setIsInitialReveal] = useState(() => !hasStartedInitialCardReveal)
   const [compactHeader, setCompactHeader] = useState(false)
   const scrollRootRef = useRef<HTMLDivElement>(null)
@@ -285,8 +297,7 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
   const modeFloating = useFloating({
     open: modeMenuOpen,
     onOpenChange: setModeMenuOpen,
-    placement: 'bottom-start',
-    middleware: [offset(4), flip()],
+    ...menuPosition,
   })
   const modeClick = useClick(modeFloating.context)
   const modeDismiss = useDismiss(modeFloating.context)
@@ -295,8 +306,7 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
   const sortFloating = useFloating({
     open: sortMenuOpen,
     onOpenChange: setSortMenuOpen,
-    placement: 'bottom-start',
-    middleware: [offset(4), flip()],
+    ...menuPosition,
   })
   const sortClick = useClick(sortFloating.context)
   const sortDismiss = useDismiss(sortFloating.context)
@@ -305,13 +315,13 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
   const tagFloating = useFloating({
     open: tagMenuOpen,
     onOpenChange: setTagMenuOpen,
-    placement: 'bottom-start',
-    middleware: [offset(4), flip()],
+    ...menuPosition,
   })
   const tagClick = useClick(tagFloating.context)
   const tagDismiss = useDismiss(tagFloating.context)
   const tagInteractions = useInteractions([tagClick, tagDismiss])
 
+  const relatedSource = sortBy === 'related' && activeRelatedCardId ? cards[activeRelatedCardId] : null
   useEffect(() => {
     if (sortBy === 'related') {
       if (!activeRelatedCardId) {
@@ -324,7 +334,7 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
         return
       }
       // 源卡片已删除（如 persist 恢复后指向已删卡片）：清除引用并回退排序，避免空查询
-      if (!cards[activeRelatedCardId]) {
+      if (!relatedSource || relatedSource.deletedAt) {
         exitRelatedSort()
         return
       }
@@ -335,7 +345,7 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
       lastRelatedId.current = null
       clearResults()
     }
-  }, [sortBy, activeRelatedCardId, cards, indexed, searchRelated, clearResults, exitRelatedSort])
+  }, [sortBy, activeRelatedCardId, relatedSource, indexed, searchRelated, clearResults, exitRelatedSort])
 
   useEffect(() => {
     if (searchMode === 'keyword') {
@@ -346,7 +356,7 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
   useEffect(() => {
     if (!isInitialReveal) return
     hasStartedInitialCardReveal = true
-    const timer = window.setTimeout(() => setIsInitialReveal(false), 500)
+    const timer = window.setTimeout(() => setIsInitialReveal(false), 240)
     return () => window.clearTimeout(timer)
   }, [isInitialReveal])
 
@@ -354,20 +364,42 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
     if (scrollFrameRef.current !== null) cancelAnimationFrame(scrollFrameRef.current)
   }, [])
 
+  const visibleCards = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    const byScore = sortBy === 'related' || (query.length > 0 && searchMode !== 'keyword')
+    let filtered = orderedCards(cards, byScore ? 'related' : sortBy)
+    if (tagFilter) filtered = filtered.filter(card => card.tags?.includes(tagFilter))
+    if (query) {
+      filtered = filtered.filter(card =>
+        card.title?.toLowerCase().includes(query) ||
+        card.content?.toLowerCase().includes(query) ||
+        card.tags?.some(tag => tag.toLowerCase().includes(query)))
+    }
+    if (!byScore) return filtered
+    const scored = filtered.filter(card => searchScores[card.id] !== undefined)
+    if (!scored.length && sortBy !== 'related') return filtered
+    return scored.sort((a, b) => searchScores[b.id] - searchScores[a.id])
+  }, [cards, searchQuery, sortBy, searchScores, searchMode, tagFilter])
+
+  const { grid, from, to, style: gridStyle, measure } = useLibraryGrid(scrollRootRef, visibleCards.length, compact)
+
+  const relatedKey = sortBy === 'related' ? activeRelatedCardId : null
+  useLayoutEffect(() => {
+    if (scrollRootRef.current) scrollRootRef.current.scrollTop = 0
+    setCompactHeader(false)
+  }, [tagFilter, searchQuery, searchMode, sortBy, relatedKey])
+
   const handleLibraryScroll = useCallback(() => {
     if (scrollFrameRef.current !== null) return
     scrollFrameRef.current = requestAnimationFrame(() => {
       scrollFrameRef.current = null
       const root = scrollRootRef.current
       if (!root) return
-      const scrollTop = root.scrollTop
-      setCompactHeader(current => current ? scrollTop > 8 : scrollTop > 40)
-      // 接近底部时增量渲染（渐进渲染）
-      if (scrollTop + root.clientHeight > root.scrollHeight - 600) {
-        setRenderLimit(prev => Math.min(prev + RENDER_STEP, visibleCountRef.current))
-      }
+      const top = root.scrollTop
+      setCompactHeader(current => top > (current ? 8 : 40))
+      measure()
     })
-  }, [])
+  }, [measure])
 
   const handleSearchSubmit = useCallback(() => {
     const trimmed = searchQuery.trim()
@@ -381,109 +413,22 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
     }
   }, [searchQuery, searchMode, indexed, searchByText, clearResults])
 
-  const visibleCards = useMemo(() => {
-    const active = Object.values(cards).filter(c => !c.deletedAt)
-    let filtered = active
-
-if (tagFilter) {
-	      filtered = filtered.filter(c => c.tags?.includes(tagFilter))
-	    }
-
-if (searchQuery.trim()) {
-	      const query = searchQuery.toLowerCase()
-	      filtered = filtered.filter(card =>
-	        ((card.title ?? '')?.toLowerCase().includes(query) ||
-	         (card.content ?? '')?.toLowerCase().includes(query) ||
-	         card.tags?.some(t => t && t.toLowerCase().includes(query)))
-	      )
-	    }
-
-    if ((searchMode === 'semantic' || searchMode === 'hybrid') && searchQuery.trim()) {
-      const scored = filtered
-        .filter(c => searchScores[c.id] !== undefined)
-        .sort((a, b) => (searchScores[b.id] ?? 0) - (searchScores[a.id] ?? 0))
-      if (scored.length > 0) return scored
-      return filtered
-    }
-
-    switch (sortBy) {
-      case 'updatedAt':
-        return filtered.sort((a, b) => (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt))
-      case 'createdAt':
-        return filtered.sort((a, b) => b.createdAt - a.createdAt)
-      case 'title':
-        return filtered.sort((a, b) => (a.title || '').localeCompare(b.title || '', 'zh-CN'))
-      case 'related':
-        return filtered
-          .filter(c => searchScores[c.id] !== undefined)
-          .sort((a, b) => (searchScores[b.id] ?? 0) - (searchScores[a.id] ?? 0))
-      default:
-        return filtered
-    }
-  }, [cards, searchQuery, sortBy, searchScores, searchMode, tagFilter])
-
-  // 渐进渲染：非 compact 模式先渲染前 INITIAL_RENDER_LIMIT 张，
-  // 滚动接近底部或浏览器空闲时增量增加——几百上千张卡片一次渲染会卡顿。
-  const INITIAL_RENDER_LIMIT = 48
-  const RENDER_STEP = 32
-  const [renderLimit, setRenderLimit] = useState(INITIAL_RENDER_LIMIT)
-  const visibleCountRef = useRef(0)
-  visibleCountRef.current = visibleCards.length
-
-  // 筛选/搜索/排序条件变化时重置渲染上限
-  useEffect(() => {
-    setRenderLimit(INITIAL_RENDER_LIMIT)
-  }, [tagFilter, searchQuery, searchMode, sortBy])
-
-  const renderedCards = useMemo(
-    () => compact
-      ? visibleCards.slice(0, COMPACT_CARD_RENDER_LIMIT)
-      : visibleCards.slice(0, renderLimit),
-    [compact, visibleCards, renderLimit],
-  )
-  const hiddenCardCount = Math.max(0, visibleCards.length - renderedCards.length)
-
-  // 浏览器空闲时渐进渲染更多卡片
-  useEffect(() => {
-    if (compact) return
-    if (renderLimit >= visibleCountRef.current) return
-    const id = requestIdleCallback(() => {
-      setRenderLimit(prev => Math.min(prev + RENDER_STEP, visibleCountRef.current))
-    }, { timeout: 400 })
-    return () => cancelIdleCallback(id)
-  }, [renderLimit, compact])
-
-  // 可见卡片变化时，预生成缺少 previewHTML 的卡片 HTML（避免在 render 中调 getPreviewHTML 触发 flushSync 警告）。
-  // 分批 + 空闲生成：一次性同步转换几百张卡（标签筛选/搜索后）会阻塞主线程造成卡顿。
-  useEffect(() => {
-    const missing = renderedCards.filter(c => !c.previewHTML && c.content).map(c => c.id)
-    if (missing.length === 0) return
-    const BATCH = 8
-    let idx = 0
-    let idleId: number | null = null
-    let cancelled = false
-    const generateNext = () => {
-      if (cancelled) return
-      const batch = missing.slice(idx, idx + BATCH)
-      if (batch.length === 0) return
-      idx += BATCH
-      useCardStore.getState().ensurePreviewHTMLBatch(batch)
-      if (idx < missing.length) {
-        idleId = requestIdleCallback(generateNext)
-      }
-    }
-    idleId = requestIdleCallback(generateNext)
-    return () => {
-      cancelled = true
-      if (idleId !== null) cancelIdleCallback(idleId)
-    }
-  }, [renderedCards])
-
   const tagCloud = useMemo(() => {
     void tagStoreTags
-    const tags = getTagsSortedByUsage().filter(t => t.count > 0)
-    return compact ? tags.slice(0, 30) : tags
-  }, [getTagsSortedByUsage, tagStoreTags, cards, compact])
+    return getTagsSortedByUsage().filter(t => t.count > 0)
+  }, [getTagsSortedByUsage, tagStoreTags, cards])
+  useLayoutEffect(measure, [measure, tagLimit, tagCloud, tagFilter, searchQuery, searchMode, sortBy, relatedKey])
+  const menuTags = useMemo(() => {
+    const query = tagQuery.trim().toLowerCase()
+    return query ? tagCloud.filter(tag => tag.name.toLowerCase().includes(query)) : tagCloud
+  }, [tagCloud, tagQuery])
+
+  useEffect(() => {
+    if (!tagMenuOpen) {
+      setTagQuery('')
+      setMenuLimit(TAG_PAGE)
+    }
+  }, [tagMenuOpen])
 
   const handleDragStart = useCallback((e: React.DragEvent, cardId: string) => {
     const isAltPressed = e.altKey
@@ -578,26 +523,28 @@ if (searchQuery.trim()) {
               <ChevronDown size={10} className="text-fg-secondary" />
             </button>
             {modeMenuOpen && (
-              <div
-                ref={modeFloating.refs.setFloating}
-                {...modeInteractions.getFloatingProps()}
-	              className="floating-menu z-50"
-	                style={modeFloating.floatingStyles}
-	              >
-	                {(Object.keys(searchModeLabels) as SearchMode[]).map((mode) => (
-	                  <button
-	                    key={mode}
-	                    aria-pressed={searchMode === mode}
-	                    onClick={() => {
-	                      setSearchMode(mode)
-	                      setModeMenuOpen(false)
-	                    }}
-	                    className={`floating-menu-item ${searchMode === mode ? 'floating-menu-item-active' : ''}`}
-	                  >
-                    {searchModeLabels[mode]}
-                  </button>
-                ))}
-              </div>
+              <FloatingPortal>
+                <div
+                  ref={modeFloating.refs.setFloating}
+                  {...modeInteractions.getFloatingProps()}
+                  className="floating-menu z-[1000]"
+                  style={modeFloating.floatingStyles}
+                >
+                  {(Object.keys(searchModeLabels) as SearchMode[]).map((mode) => (
+                    <button
+                      key={mode}
+                      aria-pressed={searchMode === mode}
+                      onClick={() => {
+                        setSearchMode(mode)
+                        setModeMenuOpen(false)
+                      }}
+                      className={`floating-menu-item ${searchMode === mode ? 'floating-menu-item-active' : ''}`}
+                    >
+                      {searchModeLabels[mode]}
+                    </button>
+                  ))}
+                </div>
+              </FloatingPortal>
             )}
             </div>
 	          <div className="w-px h-4 mx-2 bg-line-default shrink-0" />
@@ -620,33 +567,49 @@ if (searchQuery.trim()) {
         >
 
         {tagCloud.length > 0 && !compact && (
-          <div className="mb-3 flex flex-wrap gap-1.5">
-            {tagCloud.map((t) => {
-              const active = tagFilter === t.name
-              return (
-                <button
-                  key={t.name}
-                  aria-pressed={active}
-                  onClick={() => setTagFilter(active ? null : t.name)}
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors ${
-                    active
-                      ? 'bg-brand text-fg-inverse border-transparent'
-                      : 'bg-surface-card text-fg-secondary border-line-default hover:bg-surface-card-hover hover:text-fg-primary'
-                  }`}
-                  title={`${t.count} 张卡片${t.flomoSynced ? ' · flomo' : ''}`}
-                >
-                  #{t.name}
-                  <span className={`ml-1 ${active ? 'text-white/70' : 'text-fg-tertiary'}`}>
-                    {t.count}
-                  </span>
-                  {t.flomoSynced && (
-                    <span className={`ml-1 text-[9px] ${active ? 'text-white/70' : 'text-fg-tertiary'}`}>
-                      flomo
+          <div className="mb-3">
+            <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto" aria-label="常用标签">
+              {tagCloud.slice(0, tagLimit).map((t) => {
+                const active = tagFilter === t.name
+                return (
+                  <button
+                    key={t.name}
+                    aria-pressed={active}
+                    onClick={() => setTagFilter(active ? null : t.name)}
+                    className={`max-w-full truncate px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors ${
+                      active
+                        ? 'bg-brand text-fg-inverse border-transparent'
+                        : 'bg-surface-card text-fg-secondary border-line-default hover:bg-surface-card-hover hover:text-fg-primary'
+                    }`}
+                    title={`${t.count} 张卡片${t.flomoSynced ? ' · flomo' : ''}`}
+                  >
+                    #{t.name}
+                    <span className={`ml-1 ${active ? 'text-white/70' : 'text-fg-tertiary'}`}>
+                      {t.count}
                     </span>
-                  )}
-                </button>
-              )
-            })}
+                    {t.flomoSynced && (
+                      <span className={`ml-1 text-[9px] ${active ? 'text-white/70' : 'text-fg-tertiary'}`}>
+                        flomo
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+            {tagCloud.length > 8 && (
+              <div className="mt-1 flex items-center gap-2 text-xs">
+                {tagLimit < tagCloud.length && (
+                  <button className="rounded-md px-2 py-1 text-brand hover:bg-surface-card"
+                    onClick={() => setTagLimit(limit => limit + TAG_PAGE)}>
+                    {tagLimit === 8 ? '展开' : '显示更多'} · 还有 {tagCloud.length - tagLimit} 个标签
+                  </button>
+                )}
+                {tagLimit > 8 && (
+                  <button className="rounded-md px-2 py-1 text-fg-secondary hover:bg-surface-card"
+                    onClick={() => setTagLimit(8)}>收起标签</button>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -664,38 +627,42 @@ if (searchQuery.trim()) {
             <button
               ref={sortFloating.refs.setReference}
               {...sortInteractions.getReferenceProps()}
+              aria-expanded={sortMenuOpen}
               className="flex shrink-0 items-center gap-1 whitespace-nowrap px-2 py-1.5 rounded-lg text-xs text-fg-secondary bg-surface-card border border-line-default hover:bg-surface-panel"
             >
               {sortBy === 'related' ? '排序' : sortLabels[sortBy]}
               <ChevronDown size={10} />
             </button>
             {sortMenuOpen && (
-              <div
-                ref={sortFloating.refs.setFloating}
-                {...sortInteractions.getFloatingProps()}
-	              className="floating-menu z-50"
-	                style={sortFloating.floatingStyles}
-	              >
-	                {SORT_OPTIONS.map((opt) => (
-	                  <button
-	                    key={opt.value}
-	                    aria-pressed={sortBy === opt.value}
-	                    onClick={() => {
-	                      setSortBy(opt.value)
-	                      setSortMenuOpen(false)
-	                    }}
-	                    className={`floating-menu-item ${sortBy === opt.value ? 'floating-menu-item-active' : ''}`}
-	                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+              <FloatingPortal>
+                <div
+                  ref={sortFloating.refs.setFloating}
+                  {...sortInteractions.getFloatingProps()}
+                  className="floating-menu z-[1000]"
+                  style={sortFloating.floatingStyles}
+                >
+                  {SORT_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      aria-pressed={sortBy === opt.value}
+                      onClick={() => {
+                        setSortBy(opt.value)
+                        setSortMenuOpen(false)
+                      }}
+                      className={`floating-menu-item ${sortBy === opt.value ? 'floating-menu-item-active' : ''}`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </FloatingPortal>
             )}
           </div>
 
           <div className="relative shrink-0">
             <button
                 ref={tagFloating.refs.setReference}
+              aria-expanded={tagMenuOpen}
                 {...tagInteractions.getReferenceProps()}
                 className="flex max-w-[120px] items-center gap-1 px-2 py-1.5 rounded-lg text-xs text-fg-secondary bg-surface-card border border-line-default hover:bg-surface-panel"
                 title="筛选标签"
@@ -704,12 +671,21 @@ if (searchQuery.trim()) {
                 <ChevronDown size={10} className="shrink-0" />
               </button>
             {tagMenuOpen && (
+              <FloatingPortal>
                 <div
                   ref={tagFloating.refs.setFloating}
                   {...tagInteractions.getFloatingProps()}
-                  className="floating-menu z-50 max-h-72 overflow-y-auto"
+                  className="floating-menu z-[1000] max-w-[min(280px,90vw)] max-h-72 overflow-y-auto"
                   style={tagFloating.floatingStyles}
                 >
+                  {tagCloud.length > TAG_PAGE && (
+                    <input className="mx-2 mb-1 w-44 rounded-md bg-surface-panel px-2 py-1 text-xs text-fg-primary"
+                      aria-label="搜索标签" placeholder="搜索标签" value={tagQuery}
+                      onChange={event => {
+                        setTagQuery(event.target.value)
+                        setMenuLimit(TAG_PAGE)
+                      }} />
+                  )}
                   <button
                     aria-pressed={!tagFilter}
                     onClick={() => {
@@ -720,7 +696,7 @@ if (searchQuery.trim()) {
                   >
                     全部标签
                   </button>
-                  {tagCloud.map((t) => (
+                  {menuTags.slice(0, menuLimit).map((t) => (
                     <button
                       key={t.name}
                       aria-pressed={tagFilter === t.name}
@@ -730,11 +706,18 @@ if (searchQuery.trim()) {
                       }}
                       className={`floating-menu-item ${tagFilter === t.name ? 'floating-menu-item-active' : ''}`}
                     >
-                      #{t.name}
+                      <span className="truncate">#{t.name}</span>
                       <span className="ml-1 text-fg-tertiary">{t.count}</span>
                     </button>
                   ))}
+                  {menuTags.length > menuLimit && (
+                    <button className="floating-menu-item" onClick={() => setMenuLimit(limit => limit + TAG_PAGE)}>
+                      显示更多标签
+                    </button>
+                  )}
+                  {!menuTags.length && <div className="px-3 py-2 text-xs text-fg-tertiary">没有匹配的标签</div>}
                 </div>
+              </FloatingPortal>
             )}
           </div>
 
@@ -809,21 +792,22 @@ if (searchQuery.trim()) {
             }
           />
         ) : (
-          <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))' }}>
-            {renderedCards.map((card, index) => {
+          <div ref={grid} className="grid" style={gridStyle} data-testid="card-library-grid">
+            {visibleCards.slice(from, to).map((card, offset) => {
+              const index = from + offset
               const isOnCanvas = hasCurrentCanvasPresence && canvasCardIds.has(card.id)
               return (
               <div
                 key={card.id}
                 className={isInitialReveal && index < 12 ? 'card-library-card-reveal' : undefined}
-                style={isInitialReveal && index < 12 ? { animationDelay: `${index * 30}ms` } : undefined}
+                style={isInitialReveal && index < 12 ? { animationDelay: `${index * 6}ms` } : undefined}
               >
                 <CardItem
                   card={card}
                   score={searchScores[card.id]}
                   isOnCanvas={isOnCanvas}
                   onDragStart={handleDragStart}
-                  onClick={(e) => handleClick(e, card.id, isOnCanvas)}
+                  onClick={handleClick}
                 />
               </div>
               )
@@ -831,11 +815,6 @@ if (searchQuery.trim()) {
           </div>
         )}
 
-        {hiddenCardCount > 0 && (
-          <div className="mt-3 px-3 py-2 text-[10px] text-center text-fg-secondary">
-            已显示 {renderedCards.length} / {visibleCards.length}，继续搜索或筛选可缩小范围
-          </div>
-        )}
 
         <div className="px-3 py-2 text-[10px] text-center text-fg-secondary">
           拖拽到画布创建引用 · 按住 Alt 拖拽创建新实例

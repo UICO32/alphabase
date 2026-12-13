@@ -372,8 +372,23 @@ function escapeCSS(str: string): string {
  *    data-text-color="#ff5500"，而 BlockNote 的 CSS 只覆盖预设色名，
  *    颜色不生效；这里转成内联 style（legacy 渲染器的 escapeCSS 做法）。
  */
+const NATIVE_TEXT_COLOR_ATTR = /data-text-color="(?!(?:default|gray|brown|red|orange|yellow|green|blue|purple|pink)")/
+const NATIVE_BACKGROUND_COLOR_ATTR = /data-background-color="(?!(?:default|gray|brown|red|orange|yellow|green|blue|purple|pink)")/
+
+/**
+ * 只有命中缺口时才做 DOM 往返（DOMParser 解析 + 重新序列化）。
+ * 普通卡片占多数，整段 HTML 解析在长卡片上要十几毫秒，没必要每次预览都付。
+ */
+function needsNativeHTMLPostProcess(html: string): boolean {
+  return html.includes('data-tag-name')
+    || html.includes('data-card-id')
+    || NATIVE_TEXT_COLOR_ATTR.test(html)
+    || NATIVE_BACKGROUND_COLOR_ATTR.test(html)
+}
+
 function postProcessNativeHTML(html: string): string {
   if (typeof DOMParser === 'undefined') return html
+  if (!needsNativeHTMLPostProcess(html)) return html
   try {
     const doc = new DOMParser().parseFromString(html, 'text/html')
     for (const el of Array.from(doc.querySelectorAll<HTMLElement>('[data-tag-name]:empty'))) {
