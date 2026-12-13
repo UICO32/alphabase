@@ -16,7 +16,8 @@ for (const m of markers) {
 
 try {
   const args = process.argv.slice(2).join(' ')
-  execSync(`pnpm exec electron-builder ${args}`, { stdio: 'inherit' })
+  // CI 里不配置 GH_TOKEN：产物由工作流上传，electron-builder 不能尝试自动发布。
+  execSync(`pnpm exec electron-builder ${args} --publish never`, { stdio: 'inherit' })
 } finally {
   for (const m of markers) {
     if (existsSync(m.backup)) {
