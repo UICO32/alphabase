@@ -31,7 +31,7 @@ test('a failed workspace load surfaces an error instead of demo cards', async ({
 
   const dialog = page.getByRole('dialog', { name: '修复工作区' })
   await expect(dialog).toBeVisible({ timeout: 10000 })
-  await expect(dialog.getByText('工作区无法完整加载。请选择要保留的文件版本，或换一个工作区。')).toBeVisible()
+  await expect(dialog.getByText('部分文件无法读取，请选择恢复方式。')).toBeVisible()
   await dialog.getByText('查看错误详情').click()
   await expect(dialog.getByText(/EACCES/)).toBeVisible()
   await dialog.getByRole('button', { name: '选择工作区' }).click()
@@ -83,7 +83,7 @@ test('repairing a count mismatch reloads once without alerts or another prompt',
   await page.goto('/')
   const dialog = page.getByRole('dialog', { name: '修复工作区' })
   await expect(dialog).toBeVisible({ timeout: 10000 })
-  await dialog.getByRole('button', { name: /用元数据记录/ }).click()
+  await dialog.getByRole('button', { name: /按记录修复/ }).click()
   await page.getByRole('button', { name: '确认修复工作区' }).click()
 
   await expect(dialog).toHaveCount(0, { timeout: 10000 })

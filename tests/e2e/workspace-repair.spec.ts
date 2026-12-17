@@ -6,7 +6,7 @@ import { createAutomaticBackup } from '../../electron/backupService'
 import { repairWorkspace } from '../../electron/workspaceRepair'
 import { installTestWorkspaceFs } from './helpers/testWorkspace'
 
-test('备份设置直接比对文件，双击和返回都不会执行修复或覆盖', async ({ page }) => {
+test('备份设置点击检查后比对文件，双击和返回都不会执行修复或覆盖', async ({ page }) => {
   const root = await mkdtemp(join(tmpdir(), 'abase-repair-ui-'))
   try {
     for (const dir of ['cards', 'boards', 'trash']) await mkdir(join(root, dir))
@@ -32,6 +32,7 @@ test('备份设置直接比对文件，双击和返回都不会执行修复或�
     if (await button('打开左侧面板').isVisible()) await button('打开左侧面板').click()
     await button('打开设置').click()
     await page.getByRole('tab', { name: '备份与恢复' }).click()
+    await button('检查并修复工作区').click()
     const dialog = page.getByRole('dialog', { name: '修复工作区' })
     await expect(dialog).toBeVisible()
     const currentRow = dialog.getByRole('button', { name: /当前磁盘文件/ })
