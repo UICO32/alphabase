@@ -64,7 +64,7 @@ afterEach(() => {
   useBoardStore.setState({ boards: [], activeBoardId: null, isLoaded: false, boardData: {} })
 })
 
-function renderActions() {
+function renderActions(sourceNode = cardNode) {
   const setNodes = vi.fn()
   const setEdges = vi.fn()
   const hook = renderHook(() => useCardNodeActions({
@@ -73,13 +73,35 @@ function renderActions() {
     updateCard: vi.fn(),
     setNodes: setNodes as never,
     setEdges: setEdges as never,
-    getNode: ((id: string) => (id === CARD_ID ? cardNode : undefined)) as never,
+    getNode: ((id: string) => (id === CARD_ID ? sourceNode : undefined)) as never,
     getEdges: (() => [relatedEdge, unrelatedEdge]) as never,
   }))
   return { ...hook, setNodes, setEdges }
 }
 
 describe('useCardNodeActions.handleMoveToBoard', () => {
+  it('跨板移动堆叠卡片时保留原尺寸并移除堆关系', () => {
+    const stack = { id: 'source-stack', index: 1 }
+    const sourceNode = {
+      ...cardNode,
+      data: { ...cardNode.data, stack },
+      measured: { width: 140, height: 100 },
+    }
+    const { result } = renderActions(sourceNode)
+
+    act(() => {
+      result.current.handleMoveToBoard(TARGET_BOARD)
+    })
+
+    const target = useBoardStore.getState().getBoardData(TARGET_BOARD)
+    expect(target?.nodes.find(node => node.id === CARD_ID)?.data).toEqual(cardNode.data)
+    expect(engine.scheduleWriteBoard).toHaveBeenCalledWith(TARGET_BOARD, expect.objectContaining({
+      version: 2,
+      nodes: target?.nodes,
+    }))
+    expect(sourceNode.data.stack).toEqual(stack)
+  })
+
   it('把节点和相关边不可变地写入目标画板，并立即排一次快照落盘', () => {
     const originalTarget = useBoardStore.getState().boardData[TARGET_BOARD]
     const { result, setNodes, setEdges } = renderActions()

@@ -3,6 +3,7 @@ import type { ReactFlowInstance, Viewport } from '@xyflow/react'
 import { on } from '../stores/eventBus'
 
 interface UseCanvasZoomOptions {
+  panOnScroll?: boolean
   canvasRef: React.RefObject<HTMLDivElement | null>
   reactFlowInstance: React.RefObject<ReactFlowInstance | null>
   minZoom?: number
@@ -39,6 +40,7 @@ function nextZoomStep(current: number, direction: 'in' | 'out') {
 }
 
 export function useCanvasZoom({
+  panOnScroll = false,
   canvasRef,
   reactFlowInstance,
   minZoom = 0.1,
@@ -189,8 +191,9 @@ export function useCanvasZoom({
       commitTargetViewport()
     }
     const smoothWheel = (event: WheelEvent) => {
-      // Keep browser pinch-zoom semantics unchanged.
-      if (event.ctrlKey) {
+      // 卡片正文自行滚动，普通平移和触控板捏合交给 React Flow。
+      if (event.ctrlKey || (panOnScroll && !event.metaKey) ||
+          (event.target instanceof Element && event.target.closest('.nowheel'))) {
         finishAtCurrentPosition()
         return
       }
@@ -251,5 +254,5 @@ export function useCanvasZoom({
       // Restore any remaining nopan classes
       for (const n of rightDownNodes) n.classList.add(NOPAN)
     }
-  }, [canvasRef, maxZoom, minZoom, onViewportChange, onViewportSettled, reactFlowInstance])
+  }, [canvasRef, maxZoom, minZoom, onViewportChange, onViewportSettled, panOnScroll, reactFlowInstance])
 }

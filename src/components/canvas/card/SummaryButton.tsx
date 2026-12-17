@@ -90,9 +90,7 @@ export function SummaryButton({ color, visible, cardId }: SummaryButtonProps) {
 
   const handleFindSimilar = useCallback(() => {
     useLibraryStore.getState().activateRelatedSort(cardId)
-    const panel = usePanelStore.getState()
-    panel.setRightPanelActiveTab('library')
-    panel.setRightPanelCollapsed(false)
+    usePanelStore.getState().openRightPanelLibrary()
     setMenuOpen(false)
   }, [cardId])
 

@@ -15,7 +15,7 @@ it('counts boards from the manifest and ignores leftover board files', async () 
   await mkdir(join(root, 'cards'))
   await mkdir(join(root, 'boards'))
   await writeFile(join(root, 'cards/a.json'), JSON.stringify({ id: 'a', content: '[]' }))
-  await writeFile(join(root, 'boards/_manifest.json'), JSON.stringify({ boards: [{ id: 'b1' }] }))
+  await writeFile(join(root, 'boards/_manifest.json'), JSON.stringify({ boards: [{ id: 'b1' }, { id: 'missing' }] }))
   await writeFile(join(root, 'boards/b1.json'), JSON.stringify({ version: 2, nodes: [], edges: [] }))
   await writeFile(join(root, 'boards/deleted.json'), JSON.stringify({ version: 2, nodes: [], edges: [] }))
 

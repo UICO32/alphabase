@@ -13,16 +13,16 @@ export interface CardColorDef {
 }
 
 export const CARD_COLORS: Record<CardColor, CardColorDef> = {
-  white:  { stroke: '#D4D4D4', strokeDark: '#888888', fillLight: '#FFFFFF', fillDark: '#333333', textLight: '#18181B', textDark: '#E4E4E7', mutedLight: '#9CA3AF', mutedDark: '#6B7280' },
-  red:    { stroke: '#EF4444', fillLight: '#FDE8E8', fillDark: '#3D2424', textLight: '#18181B', textDark: '#E4E4E7', mutedLight: '#18181B99', mutedDark: '#E4E4E799' },
-  orange: { stroke: '#F97316', fillLight: '#FEF0E0', fillDark: '#3D3024', textLight: '#18181B', textDark: '#E4E4E7', mutedLight: '#18181B99', mutedDark: '#E4E4E799' },
-  yellow: { stroke: '#EAB308', fillLight: '#FDF8E1', fillDark: '#3D3824', textLight: '#18181B', textDark: '#E4E4E7', mutedLight: '#18181B99', mutedDark: '#E4E4E799' },
-  green:  { stroke: '#22C55E', fillLight: '#E4F9EC', fillDark: '#243D2C', textLight: '#18181B', textDark: '#E4E4E7', mutedLight: '#18181B99', mutedDark: '#E4E4E799' },
-  cyan:   { stroke: '#06B6D4', fillLight: '#E0F5FA', fillDark: '#24353D', textLight: '#18181B', textDark: '#E4E4E7', mutedLight: '#18181B99', mutedDark: '#E4E4E799' },
-  blue:   { stroke: '#3B82F6', fillLight: '#E8F0FE', fillDark: '#242A3D', textLight: '#18181B', textDark: '#E4E4E7', mutedLight: '#18181B99', mutedDark: '#E4E4E799' },
-  purple: { stroke: '#A855F7', fillLight: '#F3E8FE', fillDark: '#30243D', textLight: '#18181B', textDark: '#E4E4E7', mutedLight: '#18181B99', mutedDark: '#E4E4E799' },
-  pink:   { stroke: '#EC4899', fillLight: '#FDE8F2', fillDark: '#3D2430', textLight: '#18181B', textDark: '#E4E4E7', mutedLight: '#18181B99', mutedDark: '#E4E4E799' },
-  gray:   { stroke: '#9CA3AF', fillLight: '#F3F4F6', fillDark: '#2B2B2D', textLight: '#18181B', textDark: '#E4E4E7', mutedLight: '#18181B99', mutedDark: '#E4E4E799' },
+  white:  { stroke: '#D4D4D4', strokeDark: '#4B4B52', fillLight: '#FFFFFF', fillDark: '#2A2A2D', textLight: '#18181B', textDark: '#D4D4D8', mutedLight: '#9CA3AF', mutedDark: '#D4D4D8A6' },
+  red:    { stroke: '#EF4444', fillLight: '#FDE8E8', fillDark: '#34211F', textLight: '#18181B', textDark: '#D4D4D8', mutedLight: '#18181B99', mutedDark: '#D4D4D8A6' },
+  orange: { stroke: '#F97316', fillLight: '#FEF0E0', fillDark: '#342A20', textLight: '#18181B', textDark: '#D4D4D8', mutedLight: '#18181B99', mutedDark: '#D4D4D8A6' },
+  yellow: { stroke: '#EAB308', fillLight: '#FDF8E1', fillDark: '#34301F', textLight: '#18181B', textDark: '#D4D4D8', mutedLight: '#18181B99', mutedDark: '#D4D4D8A6' },
+  green:  { stroke: '#22C55E', fillLight: '#E4F9EC', fillDark: '#203427', textLight: '#18181B', textDark: '#D4D4D8', mutedLight: '#18181B99', mutedDark: '#D4D4D8A6' },
+  cyan:   { stroke: '#06B6D4', fillLight: '#E0F5FA', fillDark: '#203035', textLight: '#18181B', textDark: '#D4D4D8', mutedLight: '#18181B99', mutedDark: '#D4D4D8A6' },
+  blue:   { stroke: '#3B82F6', fillLight: '#E8F0FE', fillDark: '#202636', textLight: '#18181B', textDark: '#D4D4D8', mutedLight: '#18181B99', mutedDark: '#D4D4D8A6' },
+  purple: { stroke: '#A855F7', fillLight: '#F3E8FE', fillDark: '#2A2036', textLight: '#18181B', textDark: '#D4D4D8', mutedLight: '#18181B99', mutedDark: '#D4D4D8A6' },
+  pink:   { stroke: '#EC4899', fillLight: '#FDE8F2', fillDark: '#34202A', textLight: '#18181B', textDark: '#D4D4D8', mutedLight: '#18181B99', mutedDark: '#D4D4D8A6' },
+  gray:   { stroke: '#9CA3AF', fillLight: '#F3F4F6', fillDark: '#232326', textLight: '#18181B', textDark: '#D4D4D8', mutedLight: '#18181B99', mutedDark: '#D4D4D8A6' },
 }
 
 export const DEFAULT_CARD_WIDTH = 280
@@ -89,6 +89,8 @@ export interface CardNodeData extends Record<string, unknown> {
   width?: number
   height?: number
   collapsed?: boolean
+  stack?: { id: string; index: number }
+  annotationText?: string
   frameId?: string
   frameLayout?: FrameLayout
   localX?: number
@@ -97,7 +99,18 @@ export interface CardNodeData extends Record<string, unknown> {
 }
 export const FIXED_CARD_HEIGHT = 280
 export const MIN_AUTO_CARD_HEIGHT = 120
-export const MAX_AUTO_CARD_HEIGHT = 1800
+export const MAX_AUTO_CARD_HEIGHT = 6000
+
+/** 剪藏卡片的内容类型；文章卡仍是普通文本卡，网页/视频卡使用封面标题摘要外观。 */
+export type CardContentKind = 'article' | 'web' | 'video'
+
+export type CardLayout = 'wide' | 'standard' | 'square'
+
+export const CARD_LAYOUTS: Record<CardLayout, { label: string; width: number; height: number }> = {
+  wide: { label: '长条', width: 400, height: 160 },
+  standard: { label: '圆角', width: 200, height: 208 },
+  square: { label: '方形', width: 240, height: 240 },
+}
 
 export interface CardShapeProps {
   w: number

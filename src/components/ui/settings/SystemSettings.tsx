@@ -11,6 +11,7 @@ import { SettingGroup, SettingRow } from './SettingPrimitives'
 import { setAccentColor, getAccentColor } from '../../../theme'
 import type { GridPattern } from '../../canvas/AdaptiveBackground'
 import { useState } from 'react'
+import { BookOpen } from 'lucide-react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../shadcn/select'
 import { getVisibleContentFontOptions } from '../../../theme/contentFonts'
 
@@ -39,6 +40,12 @@ export function SystemSettings() {
   const setGridPattern = useThemeStore(s => s.setGridPattern)
   const previewZoomThreshold = useLibraryStore(s => s.previewZoomThreshold)
   const setPreviewZoomThreshold = useLibraryStore(s => s.setPreviewZoomThreshold)
+  const panOnScroll = useLibraryStore(s => s.panOnScroll)
+  const setPanOnScroll = useLibraryStore(s => s.setPanOnScroll)
+  const readerFontSize = useLibraryStore(s => s.readerFontSize)
+  const setReaderFontSize = useLibraryStore(s => s.setReaderFontSize)
+  const readerLineHeight = useLibraryStore(s => s.readerLineHeight)
+  const setReaderLineHeight = useLibraryStore(s => s.setReaderLineHeight)
   const contentFontFamily = useLibraryStore(s => s.contentFontFamily)
   const setContentFontFamily = useLibraryStore(s => s.setContentFontFamily)
   const contentFontOptions = getVisibleContentFontOptions()
@@ -136,6 +143,19 @@ export function SystemSettings() {
             </SelectContent>
           </Select>
         </SettingRow>
+        <SettingRow
+          label="画布滚轮"
+          description={panOnScroll ? '按住 Ctrl 或 ⌘ 滚动可缩放' : '按住鼠标右键拖动可平移'}
+        >
+          <ToggleGroup
+            type="single"
+            value={panOnScroll ? 'pan' : 'zoom'}
+            onValueChange={(value) => { if (value) setPanOnScroll(value === 'pan') }}
+          >
+            <ToggleGroupItem value="zoom" className="px-3">缩放</ToggleGroupItem>
+            <ToggleGroupItem value="pan" className="px-3">平移</ToggleGroupItem>
+          </ToggleGroup>
+        </SettingRow>
         <SettingRow label="缩放预览阈值" description={`画布缩放小于 ${previewZoomThreshold.toFixed(2)} 时显示卡片预览`}>
           <div className="flex w-[240px] items-center gap-3">
             <Slider
@@ -155,6 +175,41 @@ export function SystemSettings() {
             checked={settings.confirmDelete}
             onCheckedChange={(v) => updateSettings({ confirmDelete: v })}
           />
+        </SettingRow>
+        <SettingRow
+          label="阅读正文字号"
+          description="应用于右侧面板的阅读与编辑视图"
+        >
+          <div className="flex w-[240px] items-center gap-3">
+            <BookOpen size={14} className="shrink-0 text-fg-tertiary" />
+            <Slider
+              value={[readerFontSize]}
+              min={13}
+              max={20}
+              step={1}
+              onValueChange={(value) => setReaderFontSize(value[0] ?? 15)}
+            />
+            <span className="w-10 text-right text-xs tabular-nums text-fg-secondary">
+              {readerFontSize}px
+            </span>
+          </div>
+        </SettingRow>
+        <SettingRow
+          label="阅读正文行距"
+          description="正文行高倍数，标题随字号一起缩放"
+        >
+          <div className="flex w-[240px] items-center gap-3">
+            <Slider
+              value={[readerLineHeight]}
+              min={1.4}
+              max={2.2}
+              step={0.1}
+              onValueChange={(value) => setReaderLineHeight(value[0] ?? 1.7)}
+            />
+            <span className="w-10 text-right text-xs tabular-nums text-fg-secondary">
+              {readerLineHeight.toFixed(1)}
+            </span>
+          </div>
         </SettingRow>
       </SettingGroup>
 

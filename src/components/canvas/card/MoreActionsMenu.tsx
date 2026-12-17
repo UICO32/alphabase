@@ -1,9 +1,15 @@
 import { memo } from 'react'
 import { RadioGroup, RadioItem } from '@radix-ui/react-dropdown-menu'
 import { Check, Globe, Move, X } from 'lucide-react'
+import { useReactFlow } from '@xyflow/react'
 import { useBoardStore } from '../../../stores/boardStore'
 import { useThemeStore } from '../../../stores/themeStore'
-import { CARD_COLORS, type CardColor } from '../../../types/card'
+import { useCard, useCardStore } from '../../../stores/cardStore'
+import { useClipTaskStore } from '../../../stores/clipTaskStore'
+import { useWorkspaceStore } from '../../../stores/workspaceStore'
+import { convertWebCardToArticle } from '../../../services/clipCardService'
+import { CARD_COLORS, CARD_LAYOUTS, type CardColor, type CardLayout } from '../../../types/card'
+import { getCardLayout, inferContentKind } from '../../../utils/clipCards'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -16,6 +22,7 @@ import {
 } from '@/components/ui/shadcn/dropdown-menu'
 
 interface MoreActionsMenuProps {
+  cardId: string
   color: CardColor
   onOpenChange: (open: boolean) => void
   onToggleWebView?: () => void
@@ -39,6 +46,7 @@ const COLOR_LABELS: Record<CardColor, string> = {
 }
 
 export const MoreActionsMenu = memo(function MoreActionsMenu({
+  cardId,
   color,
   onOpenChange,
   onToggleWebView,
@@ -51,6 +59,27 @@ export const MoreActionsMenu = memo(function MoreActionsMenu({
   const boards = useBoardStore(s => s.boards)
   const activeBoardId = useBoardStore(s => s.activeBoardId)
   const otherBoards = boards.filter(board => board.id !== activeBoardId)
+  const card = useCard(cardId)
+  const contentKind = card ? inferContentKind(card) : null
+  const isClipVisual = contentKind === 'web' || contentKind === 'video'
+  const converting = useClipTaskStore(s => !!s.converting[cardId])
+  const { setNodes } = useReactFlow()
+
+  const changeLayout = (layout: CardLayout) => {
+    if (!card) return
+    const size = CARD_LAYOUTS[layout]
+    useCardStore.getState().updateCard(cardId, { layout })
+    setNodes((nodes) => nodes.map((node) =>
+      node.id === cardId
+        ? {
+            ...node,
+            width: size.width,
+            height: size.height,
+            data: { ...node.data, width: size.width, height: size.height },
+          }
+        : node,
+    ))
+  }
 
   return (
     <DropdownMenu onOpenChange={onOpenChange}>
@@ -90,6 +119,42 @@ export const MoreActionsMenu = memo(function MoreActionsMenu({
           ))}
         </RadioGroup>
         <DropdownMenuSeparator />
+
+        {isClipVisual && card && (
+          <>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>卡片形态</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent
+                className="min-w-[150px]"
+                style={{ backgroundColor: isDarkMode ? '#242426' : '#FFFFFF' }}
+              >
+                {(Object.keys(CARD_LAYOUTS) as CardLayout[]).map((layout) => (
+                  <DropdownMenuItem key={layout} onSelect={() => changeLayout(layout)}>
+                    {getCardLayout(card) === layout ? <Check aria-hidden="true" /> : <span className="w-4" />}
+                    {CARD_LAYOUTS[layout].label}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            {contentKind === 'web' && (
+              <>
+                <DropdownMenuItem
+                  onSelect={() => useCardStore.getState().updateCard(cardId, { embedded: !card.embedded })}
+                >
+                  <Globe aria-hidden="true" />
+                  {card.embedded ? '退出嵌入网页' : '嵌入网页'}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={converting}
+                  onSelect={() => { void convertWebCardToArticle(cardId, useWorkspaceStore.getState().currentWorkspace?.path) }}
+                >
+                  {converting ? '抽取文章中…' : '转为文章'}
+                </DropdownMenuItem>
+              </>
+            )}
+            <DropdownMenuSeparator />
+          </>
+        )}
 
         {onToggleWebView && (
           <DropdownMenuItem onSelect={onToggleWebView}>

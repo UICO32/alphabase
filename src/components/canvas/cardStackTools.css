@@ -1,0 +1,34 @@
+.stack-tools, .stack-sort article, .stack-sort section {
+  background: var(--surface-card, white);
+  color: var(--fg-primary);
+  border: 1px solid var(--line-default);
+  border-radius: 12px;
+  box-shadow: 0 4px 16px #10182818;
+}
+.stack-tools, .stack-sort header, .stack-row { display: flex; align-items: center; gap: 6px; }
+.stack-tools { padding: 4px; white-space: nowrap; }
+.stack-tools button, .stack-sort button {
+  display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+  font-size: 13px; padding: 5px 9px; border-radius: 8px;
+}
+.stack-tools button:hover, .stack-sort button:hover { background: #6381ae22; }
+.stack-tools [aria-label="移动卡堆"] { cursor: grab; touch-action: none; }
+.stack-sort {
+  position: fixed; inset: 0; display: grid; place-items: center;
+  background: #15223344; backdrop-filter: blur(6px); z-index: 10000;
+}
+.stack-sort section { padding: 18px; max-width: 95vw; }
+.stack-sort header { font-size: 14px; padding: 0 6px 10px; }
+.stack-sort header button:first-child { margin-left: auto; }
+.stack-row { align-items: end; padding: 12px; gap: 22px; overflow-x: auto; }
+.stack-row article { flex: 0 0 280px; padding: 15px; cursor: grab; transition: translate .16s; }
+.stack-preview { max-height: 55vh; min-height: 90px; overflow: auto; overflow-wrap: anywhere; }
+.stack-preview img { max-width: 100%; }
+.react-flow__node[data-stack-shift] { transition: translate .16s ease-out; }
+.react-flow__node[data-stack-shift="left"] { translate: -16px; }
+.react-flow__node[data-stack-shift="right"] { translate: 16px; outline: 2px solid #5389f1; border-radius: 12px; }
+.react-flow__node[data-stack-hint]::after {
+  content: attr(data-stack-hint); position: absolute; top: -34px; left: 0;
+  padding: 4px 10px; border-radius: 8px; background: #263451; color: white;
+  font-size: 14px; white-space: nowrap; pointer-events: none;
+}

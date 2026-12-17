@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect, useCallback, type CSSProperties } from 'react'
-import { Layers2, Plus, MoreHorizontal, Pencil, Trash, Copy, FolderOpen } from 'lucide-react'
+import { Plus, MoreHorizontal, Pencil, Trash, Copy, FolderOpen, Palette } from 'lucide-react'
 import { PanelSeparator } from './SharedUI'
+import { BoardIconPicker } from './BoardIconPicker'
+import { resolveBoardIcon } from './boardIcons'
 import type { ContextMenuItem } from './ContextMenu'
 import {
   ContextMenu,
@@ -50,6 +52,7 @@ interface Board {
   name: string
   createdAt: number
   updatedAt: number
+  icon?: string
   isProject?: boolean
 }
 
@@ -59,6 +62,7 @@ interface BoardListProps {
   viewMode: string
   onSwitchBoard: (boardId: string) => void
   onRenameBoard: (boardId: string, name: string) => void
+  onUpdateBoardIcon: (boardId: string, icon: string | undefined) => void
   onDeleteBoard: (boardId: string) => boolean
   onDuplicateBoard: (boardId: string) => void
   onCreateBoard: (name: string) => void
@@ -71,6 +75,7 @@ export function BoardList({
   viewMode,
   onSwitchBoard,
   onRenameBoard,
+  onUpdateBoardIcon,
   onDeleteBoard,
   onDuplicateBoard,
   onCreateBoard,
@@ -81,6 +86,7 @@ export function BoardList({
   const [isCreatingBoard, setIsCreatingBoard] = useState(false)
   const [editingBoardId, setEditingBoardId] = useState<string | null>(null)
   const [editingBoardName, setEditingBoardName] = useState('')
+  const [iconPickerBoardId, setIconPickerBoardId] = useState<string | null>(null)
 
   const newBoardInputRef = useRef<HTMLInputElement>(null)
   const editInputRef = useRef<HTMLInputElement>(null)
@@ -110,6 +116,9 @@ export function BoardList({
         setEditingBoardId(boardId)
         setEditingBoardName(board.name)
       }
+    }},
+    { icon: <Palette className="size-4 shrink-0" />, label: '更换图标', onClick: () => {
+      setIconPickerBoardId(boardId)
     }},
     { icon: <Trash className="size-4 shrink-0" />, label: '删除', danger: true, onClick: () => {
       onDeleteBoard(boardId)
@@ -149,6 +158,7 @@ export function BoardList({
       <div className="flex-1 overflow-y-auto px-2 py-1">
         {boards.map((board, index) => {
           const menuItems = boardContextMenuItems(board.id)
+          const BoardIcon = resolveBoardIcon(board.icon)
           return (
           <div key={board.id} className="relative stagger-item" style={{ '--stagger': Math.min(index, 8) } as CSSProperties}>
             {editingBoardId === board.id ? (
@@ -176,7 +186,7 @@ export function BoardList({
                   onDoubleClick={() => handleBoardDoubleClick(board.id, board.name)}
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <Layers2 size={14} className="shrink-0" />
+                    <BoardIcon size={14} className="shrink-0" />
                     <span className="text-sm truncate">{board.name}</span>
                   </div>
                   <DropdownMenu>
@@ -233,6 +243,17 @@ export function BoardList({
       </div>
 
       <PanelSeparator />
+      <BoardIconPicker
+        boardName={boards.find((board) => board.id === iconPickerBoardId)?.name ?? ''}
+        value={boards.find((board) => board.id === iconPickerBoardId)?.icon}
+        open={iconPickerBoardId !== null}
+        onOpenChange={(open) => {
+          if (!open) setIconPickerBoardId(null)
+        }}
+        onSelect={(icon) => {
+          if (iconPickerBoardId) onUpdateBoardIcon(iconPickerBoardId, icon)
+        }}
+      />
     </>
   )
 }

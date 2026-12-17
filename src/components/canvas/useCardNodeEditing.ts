@@ -4,7 +4,7 @@ import { useEditorHistoryStore } from '../../stores/editorHistoryStore'
 import { useCardStore, type GlobalCard } from '../../stores/cardStore'
 import { useViewStore } from '../../stores/viewStore'
 import { registerEditorHandle, clearProseMirrorSuppression } from '../editor/utils/editorHandleRegistry'
-import { captureCaret, type EditorFocusIntent } from '../../utils/caretScan'
+import { captureCaret, capturePreviewSelection, type EditorFocusIntent } from '../../utils/caretScan'
 import type { BlockNoteEditorHandle } from '../editor/BlockNoteEditor'
 
 type UpdateCard = (id: string, props: Partial<GlobalCard>) => void
@@ -52,7 +52,8 @@ export function useCardNodeEditing({
     const anchor = !appendParagraph && coords?.previewElement
       ? captureCaret(coords.previewElement, x, y)
       : coords?.anchor
-    clickCoordsRef.current = { x, y, anchor, appendParagraph }
+    const selection = coords?.previewElement && capturePreviewSelection(coords.previewElement)
+    clickCoordsRef.current = selection ? { x, y, ...selection } : { x, y, anchor, appendParagraph }
     useViewStore.getState().beginCanvasEdit(cardId)
   }, [cardId])
 
@@ -90,9 +91,10 @@ export function useCardNodeEditing({
     if (useViewStore.getState().editingCardId === cardId) {
       useViewStore.getState().setEditingCardId(null)
     }
-    // 编辑期间预览刻意复用旧值（cardStore.getPreviewHTML），退出编辑后补一次刷新，
-    // 否则卡片库/缩放预览会停在编辑开始前的版本直到下一次 store 更新。
-    useCardStore.getState().ensurePreviewHTMLBatch([cardId])
+    // 编辑期间预览刻意复用旧值（cardStore.getPreviewHTML）。退出编辑后在空闲
+    // 时机刷新预览，避免大卡片在失焦瞬间同步序列化和消毒造成数百毫秒长任务；
+    // 生成结果只有在正文仍是同一版本时才会替换旧预览。
+    useCardStore.getState().schedulePreviewHTMLRefresh(cardId)
   }, [cardId])
 
   const handleCanvasMount = useCallback(() => {

@@ -27,6 +27,8 @@ import { useBoardStore } from '../stores/boardStore'
 import { useProjectStore } from '../stores/projectStore'
 import { embeddingStore } from '../stores/embeddingStore'
 import { topicDropState, isOverTopicBar } from '../components/project/topicDropState'
+import { beginStackDrop } from '../components/canvas/utils/stackDrop'
+import { setStackCardDragging } from '../components/canvas/card/stackCardPresentation'
 
 const SNAP_THRESHOLD_PX = 3
 const FRAME_PADDING = 16
@@ -44,6 +46,11 @@ interface UseCanvasDragOptions {
 }
 
 export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, setNodes }: UseCanvasDragOptions) {
+  const stackDrop = useRef<ReturnType<typeof beginStackDrop>>(undefined)
+  useEffect(() => () => {
+    stackDrop.current?.dispose()
+    setStackCardDragging(false)
+  }, [])
   const dragStartedRef = useRef(false)
   const altPressedRef = useRef(false)
   const snapLocksRef = useRef<{ x: SnapLock | null; y: SnapLock | null }>({ x: null, y: null })
@@ -86,6 +93,7 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
           const hovering = isOverTopicBar(ev.clientX, ev.clientY)
           topicDropState.setHovering(hovering)
           if (hovering) {
+            stackDrop.current?.preview()
             const startPos = dragStartPositionsRef.current?.get(node.id)
             if (startPos) {
               node.position.x = startPos.x
@@ -98,6 +106,11 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
         }
       }
 
+      if ('clientX' in _event) {
+        stackDrop.current?.preview(_event.altKey ? undefined : instance.screenToFlowPosition({
+          x: _event.clientX, y: _event.clientY,
+        }))
+      }
       // 隐形边缘吸附：Alt 按下时跳过
       if (!altPressedRef.current && (node.type === 'card' || node.type === 'frame' || node.type === 'text' || node.type === 'media')) {
         const zoom = instance.getViewport().zoom
@@ -302,6 +315,9 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
     const instance = reactFlowInstance.current
     const positions = new Map<string, { x: number; y: number }>()
     const allNodes = instance ? instance.getNodes() : []
+    stackDrop.current?.dispose()
+    stackDrop.current = beginStackDrop(allNodes, _node)
+    setStackCardDragging(true)
     for (const n of allNodes) {
       if (n.selected) positions.set(n.id, { x: n.position.x, y: n.position.y })
     }
@@ -329,6 +345,10 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
   }, [reactFlowInstance])
 
   const onNodeDragStop = useCallback((_event: MouseEvent | React.MouseEvent, node: Node) => {
+    const drop = stackDrop.current
+    stackDrop.current = undefined
+    drop?.dispose()
+    setStackCardDragging(false)
     dragStartedRef.current = false
     snapLocksRef.current = { x: null, y: null }
     frozenIndexRef.current = null
@@ -364,6 +384,7 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
     dragStartPositionsRef.current = null
 
     if (node.type !== 'card') return
+    if (drop?.commit(setNodes)) return
 
     const instance = reactFlowInstance.current
     if (!instance) return

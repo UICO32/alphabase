@@ -88,7 +88,9 @@ export function useCardNodeActions({
     const remainingEdges = currentEdges.filter((e) => e.source !== cardId && e.target !== cardId)
 
     // 与常规落盘共用同一套序列化，保证移动过去的节点/边和目标画板自己保存的形态一致。
-    const moved = serializeBoardData([node], relatedEdges)
+    const movedNode = { ...node, data: { ...node.data } }
+    delete movedNode.data.stack
+    const moved = serializeBoardData([movedNode], relatedEdges)
     const boardStore = useBoardStore.getState()
     const targetData = boardStore.getBoardData(boardId) ?? { nodes: [], edges: [] }
 

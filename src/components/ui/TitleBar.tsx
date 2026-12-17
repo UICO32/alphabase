@@ -4,6 +4,7 @@ import { useBoardStore } from '../../stores/boardStore'
 import { useViewStore } from '../../stores/viewStore'
 
 export function TitleBar() {
+  const hasTrafficLights = window.electronAPI?.isMac
   const currentWorkspace = useWorkspaceStore(s => s.currentWorkspace)
   const activeBoardId = useBoardStore(s => s.activeBoardId)
   const boards = useBoardStore(s => s.boards)
@@ -34,6 +35,7 @@ export function TitleBar() {
       className="flex items-center h-6 shrink-0 select-none bg-transparent"
       style={{
         WebkitAppRegion: 'drag',
+        paddingLeft: hasTrafficLights ? 72 : undefined,
       } as React.CSSProperties}
     >
       <div className="flex items-center gap-2 px-4 min-w-0" style={{ width: 260 }}>
@@ -51,7 +53,7 @@ export function TitleBar() {
       </div>
       <div className="flex-1" />
 
-      <div className="flex h-full" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+      <div className={hasTrafficLights ? 'hidden' : 'flex h-full'} style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
         <button
           onClick={handleMinimize}
           className="window-btn flex items-center justify-center h-full px-2.5 text-fg-secondary hover:bg-surface-panel-hover transition-colors"

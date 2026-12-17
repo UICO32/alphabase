@@ -5,7 +5,13 @@ export type EventMap = {
   'reinit-workspace': { path?: string; skipValidation?: boolean }
   'workspace-changed': { path: string }
   'select-folder': undefined
-  'add-card-node': { cardId: string; color: string }
+  'add-card-node': {
+    cardId: string
+    color: string
+    anchorCardId?: string
+    width?: number
+    height?: number
+  }
   'focus-card': { cardId: string }
   'focus-node': { boardId: string; nodeId: string }
   'remove-card-from-board': undefined

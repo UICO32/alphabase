@@ -1,10 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useCallback, forwardRef, useImperativeHandle, type ForwardedRef } from 'react'
 import { dropCursor } from '@tiptap/pm/dropcursor'
+import { CardBlockTools } from './CardBlockTools'
+import { createPortal } from 'react-dom'
 import { TextSelection } from '@tiptap/pm/state'
 import { Fragment, type Slice } from '@tiptap/pm/model'
 import type { EditorView } from '@tiptap/pm/view'
 import { undoDepth, redoDepth } from 'prosemirror-history'
 import { on } from '../../stores/eventBus'
+import { useViewStore } from '../../stores/viewStore'
+import { prepareLayoutPreview } from '../../stores/cardStore'
 import { clearProseMirrorSuppression } from './utils/editorHandleRegistry'
 import { useCreateBlockNote } from '@blocknote/react'
 import { BlockNoteView } from '@blocknote/mantine'
@@ -18,7 +22,7 @@ import { TagSuggestionMenu } from './TagSuggestionMenu'
 import { useImageColumnDrop } from './useImageColumnDrop'
 import { usePosAtCoordsScalePatch } from './usePosAtCoordsScalePatch'
 import { editorElementSnapshot, editorTrace } from './editorTrace'
-import { useViewStore } from '../../stores/viewStore'
+import { usePanelStore } from '../../stores/panelStore'
 import { useLibraryStore } from '../../stores/libraryStore'
 import { isImageFile } from '../../utils/fileUtils'
 import { storeImageFileForWorkspace } from '../../media/imagePipeline'
@@ -328,7 +332,7 @@ const CardBlockNoteEditorInner = (
       setEditable: (nextEditable: boolean) => {
         editor.isEditable = nextEditable
       },
-      focusAtCoords: ({ x, y, anchor, appendParagraph }) => {
+      focusAtCoords: ({ x, y, anchor, head, appendParagraph }) => {
         const pm = getProseMirrorView(editor)
         if (!pm?.dom.isConnected || pm.composing) return
         if (appendParagraph) {
@@ -350,7 +354,11 @@ const CardBlockNoteEditorInner = (
         try {
           pos ??= pm.posAtCoords({ left: x, top: y })?.pos
           if (pos != null) {
-            const selection = TextSelection.near(pm.state.doc.resolve(pos))
+            const start = pm.state.doc.resolve(pos)
+            const end = head && resolveCaret(pm.dom, head)
+            const selection = end
+              ? TextSelection.between(start, pm.state.doc.resolve(pm.posAtDOM(end.node, end.offset)))
+              : TextSelection.near(start)
             pm.dispatch(pm.state.tr.setSelection(selection))
           }
         } finally {
@@ -379,6 +387,21 @@ const CardBlockNoteEditorInner = (
       },
     }))
 
+    const reorderedRef = useRef(false)
+    const isCanvasEditor = Boolean(onCanvasMount)
+    const headingLayoutRef = useRef('')
+    // 只在挂载和保存时比较标题，避免每次按键都计算整个文档的差异。
+    const headingLayout = useCallback((blocks: typeof editor.document) => {
+      const headings: string[] = []
+      const visit = (items: typeof blocks) => {
+        for (const block of items) {
+          if (block.type === 'heading') headings.push(`${block.id}:${block.props.level}`)
+          if (block.children.length) visit(block.children)
+        }
+      }
+      visit(blocks)
+      return headings.join('|')
+    }, [])
     const flushPending = useCallback(() => {
       if (pendingTimerRef.current !== null) {
         clearTimeout(pendingTimerRef.current)
@@ -386,11 +409,19 @@ const CardBlockNoteEditorInner = (
       }
       if (dirtyRef.current) {
         dirtyRef.current = false
-        const next = JSON.stringify(editor.document)
+        const blocks = editor.document
+        const next = JSON.stringify(blocks)
+        const layout = isCanvasEditor ? headingLayout(blocks) : ''
+        const headingChanged = layout !== headingLayoutRef.current
+        headingLayoutRef.current = layout
         appliedContentRef.current = next
         onChangeRef.current(next)
+        if (reorderedRef.current || headingChanged) {
+          reorderedRef.current = false
+          prepareLayoutPreview(next)
+        }
       }
-    }, [editor])
+    }, [editor, headingLayout, isCanvasEditor])
 
     useEffect(() => {
       if (!onReadyRef.current || didNotifyReadyRef.current) return
@@ -418,7 +449,9 @@ const CardBlockNoteEditorInner = (
       // 只在新空卡首次产生内容时检查，正常打字不读取整篇文档。
       if (onUserInputRef.current) {
         const doc = getProseMirrorView(editor)?.state.doc
-        if (doc && /[^\s\u200b\ufeff]/.test(doc.textBetween(0, doc.content.size, '', '\ufffc'))) {
+        // 空表格也是用户显式插入的内容，离开新卡时应保留。
+        if (doc && (/[^\s\u200b\ufeff]/.test(doc.textBetween(0, doc.content.size, '', '\ufffc')) ||
+          editor.document.some(block => block.type === 'table'))) {
           onUserInputRef.current()
         }
       }
@@ -428,6 +461,7 @@ const CardBlockNoteEditorInner = (
     }, [cardId, editor, flushPending])
 
     useLayoutEffect(() => {
+      if (isCanvasEditor) headingLayoutRef.current = headingLayout(editor.document)
       const unsub = editor.onChange(handleChange)
       const offFlush = on('flush-card-editors', flushPending)
       return () => {
@@ -435,7 +469,7 @@ const CardBlockNoteEditorInner = (
         unsub?.()
         flushPending()
       }
-    }, [editor, handleChange, flushPending])
+    }, [editor, handleChange, flushPending, headingLayout, isCanvasEditor])
 
     useEffect(() => {
       editor.isEditable = editable
@@ -660,11 +694,8 @@ const CardBlockNoteEditorInner = (
         if (anchor && anchor.href && (anchor.href.startsWith('http://') || anchor.href.startsWith('https://'))) {
           e.preventDefault()
           e.stopPropagation()
-          const viewState = useViewStore.getState()
-          if (!viewState.editingCardId && cardId) {
-            viewState.setEditingCardId(cardId)
-          }
           useLibraryStore.getState().setWebviewUrl(anchor.href, cardId ?? undefined)
+          if (cardId) usePanelStore.getState().openRightPanelPreview({ cardId, kind: 'web' })
         }
       }}>
         <BlockNoteView
@@ -676,7 +707,16 @@ const CardBlockNoteEditorInner = (
           sideMenu={false}
         >
           {editable && <CardFormattingToolbar />}
-          {editable && <CardSlashMenu editor={editor as any} />}
+          {editable && (onCanvasMount ? createPortal(
+            <div className={`card-block-overlay bn-container bn-mantine ${theme}`}
+              data-color-scheme={theme}
+              onMouseDown={event => { event.preventDefault(); event.stopPropagation() }}
+              onClick={event => event.stopPropagation()}
+            >
+              <CardBlockTools editor={editor} onMove={() => { reorderedRef.current = true }} />
+              <CardSlashMenu editor={editor} />
+            </div>, document.body,
+          ) : <CardSlashMenu editor={editor} />)}
           {editable && <CardMentionMenu editor={editor as any} />}
           {editable && <TagSuggestionMenu editor={editor as any} cardId={cardId} />}
         </BlockNoteView>

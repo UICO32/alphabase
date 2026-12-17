@@ -6,6 +6,7 @@ delete process.env.ELECTRON_RUN_AS_NODE
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  isMac: process.platform === 'darwin',
   fs: {
     readFile: (path: string) => ipcRenderer.invoke('fs:readFile', path),
     writeFile: (path: string, data: Uint8Array | string) => ipcRenderer.invoke('fs:writeFile', path, data),
@@ -57,7 +58,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
   },
   clipper: {
-    clip: (url: string, workspacePath?: string) => ipcRenderer.invoke('clipper:clip', { url, workspacePath }),
+      clip: (url: string, workspacePath?: string) => ipcRenderer.invoke('clipper:clip', { url, workspacePath }),
+      meta: (url: string, workspacePath?: string) => ipcRenderer.invoke('clipper:meta', { url, workspacePath }),
   },
   flomo: {
     login: (email: string, password: string) => ipcRenderer.invoke('flomo:login', { email, password }),

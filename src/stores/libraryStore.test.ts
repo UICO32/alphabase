@@ -42,3 +42,24 @@ describe('libraryStore related sort lifecycle', () => {
     expect(useLibraryStore.getState().relatedSourceCardId).toBeNull()
   })
 })
+
+describe('reader typography preferences', () => {
+  it('clamps font size and line height to readable ranges', () => {
+    useLibraryStore.getState().setReaderFontSize(99)
+    useLibraryStore.getState().setReaderLineHeight(9)
+    expect(useLibraryStore.getState().readerFontSize).toBe(20)
+    expect(useLibraryStore.getState().readerLineHeight).toBe(2.2)
+    useLibraryStore.getState().setReaderFontSize(1)
+    useLibraryStore.getState().setReaderLineHeight(0)
+    expect(useLibraryStore.getState().readerFontSize).toBe(13)
+    expect(useLibraryStore.getState().readerLineHeight).toBe(1.4)
+  })
+})
+
+describe('content font preference', () => {
+  it('normalizes unknown ids and applies the font variable', () => {
+    useLibraryStore.getState().setContentFontFamily('not-a-font')
+    expect(useLibraryStore.getState().contentFontFamily).toBe('system')
+    expect(document.documentElement.style.getPropertyValue('--content-font-family')).not.toBe('')
+  })
+})

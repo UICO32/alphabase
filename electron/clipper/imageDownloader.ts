@@ -107,8 +107,7 @@ export function replaceImageUrls(html: string, markdown: string, imageInfos: Ima
   let newHtml = html
   let newMarkdown = markdown
   for (const info of imageInfos) {
-    const slashPath = workspacePath.split('\\').join('/')
-    const localUrl = `hepta-media://${info.localFilename}?workspace=${encodeURIComponent(slashPath)}`
+    const localUrl = toMediaProtocolUrl(info.localFilename, workspacePath)
     // HTML 中 URL 的 & 可能被编码为 &amp;，需要同时替换两种形式
     newHtml = newHtml.replace(new RegExp(escapeRegExp(info.originalUrl), 'g'), localUrl)
     const ampEncoded = info.originalUrl.replace(/&/g, '&amp;')
@@ -118,4 +117,9 @@ export function replaceImageUrls(html: string, markdown: string, imageInfos: Ima
     newMarkdown = newMarkdown.replace(new RegExp(escapeRegExp(info.originalUrl), 'g'), localUrl)
   }
   return { html: newHtml, markdown: newMarkdown }
+}
+
+export function toMediaProtocolUrl(localFilename: string, workspacePath: string): string {
+  const slashPath = workspacePath.split('\\').join('/')
+  return `hepta-media://${localFilename}?workspace=${encodeURIComponent(slashPath)}`
 }

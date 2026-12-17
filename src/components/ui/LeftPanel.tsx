@@ -50,6 +50,7 @@ export function LeftPanel({ integratedSurface = false, mode = 'wide', open, onOp
     activeBoardId,
     createBoard,
     renameBoard,
+    updateBoardIcon,
     deleteBoard,
     duplicateBoard,
     switchBoard,
@@ -130,6 +131,7 @@ export function LeftPanel({ integratedSurface = false, mode = 'wide', open, onOp
             viewMode={viewMode}
             onSwitchBoard={switchBoard}
             onRenameBoard={renameBoard}
+            onUpdateBoardIcon={updateBoardIcon}
             onDeleteBoard={deleteBoard}
             onDuplicateBoard={duplicateBoard}
             onCreateBoard={createBoard}

@@ -74,9 +74,10 @@ describe('ExportSettings', () => {
     expect(await screen.findByText('3 张卡片 · 2 个画板 · 1 项回收站 · 4 个媒体文件')).toBeTruthy()
     expect(screen.getByText('当前格式')).toBeTruthy()
     expect(api.listRecent).toHaveBeenCalledWith('D:/workspace')
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('opens the repair dialog with counts for the current files and latest backup', async () => {
+  it('opens the repair dialog only after the user requests a workspace check', async () => {
     const api = { ...backupAPI(), repair: vi.fn() }
     api.listRecent.mockResolvedValue([
       summary,
@@ -84,6 +85,10 @@ describe('ExportSettings', () => {
     ])
     vi.mocked(getBackupCapabilities).mockReturnValue({ ok: true, value: api })
     render(createElement(ExportSettings))
+
+    await screen.findAllByText('当前格式')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '检查并修复工作区' }))
 
     const dialog = within(await screen.findByRole('dialog', { name: '修复工作区' }))
     const currentRow = dialog.getByRole('button', { name: /当前磁盘文件/ })
@@ -96,8 +101,6 @@ describe('ExportSettings', () => {
 
     fireEvent.click(dialog.getByRole('button', { name: '取消' }))
     expect(screen.queryByRole('dialog')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '检查并修复工作区' }))
-    expect(await screen.findByRole('dialog', { name: '修复工作区' })).toBeTruthy()
   })
 
   it('flushes the current workspace and invokes repair only after confirmation', async () => {
@@ -106,7 +109,8 @@ describe('ExportSettings', () => {
     vi.mocked(getBackupCapabilities).mockReturnValue({ ok: true, value: api })
     render(createElement(ExportSettings))
 
-    fireEvent.click(await screen.findByRole('button', { name: /修复工作区/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '检查并修复工作区' }))
+    fireEvent.click(await screen.findByRole('button', { name: /当前磁盘文件/ }))
     expect(screen.getByRole('heading', { name: '确认修复工作区' })).toBeTruthy()
     expect(repair).not.toHaveBeenCalled()
     expect(flushActiveSyncEngine).not.toHaveBeenCalled()
@@ -117,7 +121,7 @@ describe('ExportSettings', () => {
     expect(screen.getByRole('heading', { name: '修复工作区' })).toBeTruthy()
     expect(repair).not.toHaveBeenCalled()
 
-    fireEvent.click(screen.getByRole('button', { name: /修复工作区/ }))
+    fireEvent.click(screen.getByRole('button', { name: /当前磁盘文件/ }))
     fireEvent.click(screen.getByRole('button', { name: '确认修复工作区' }))
     await waitFor(() => expect(repair).toHaveBeenCalledWith('D:/workspace'))
     expect(vi.mocked(emit)).toHaveBeenCalledWith('reinit-workspace', expect.objectContaining({ skipValidation: true }))
@@ -132,6 +136,7 @@ describe('ExportSettings', () => {
     vi.mocked(getBackupCapabilities).mockReturnValue({ ok: true, value: api })
     render(createElement(ExportSettings))
 
+    fireEvent.click(await screen.findByRole('button', { name: '检查并修复工作区' }))
     fireEvent.click(await screen.findByRole('button', { name: /最近备份/ }))
     expect(screen.getByRole('heading', { name: '确认恢复备份' })).toBeTruthy()
     expect(api.restoreRecent).not.toHaveBeenCalled()
@@ -149,7 +154,6 @@ describe('ExportSettings', () => {
     vi.mocked(getBackupCapabilities).mockReturnValue({ ok: true, value: api })
     render(createElement(ExportSettings))
 
-    fireEvent.click(await screen.findByRole('button', { name: '取消' }))
     fireEvent.click(screen.getByRole('button', { name: '导出完整备份' }))
 
     await waitFor(() => expect(api.exportCurrent).toHaveBeenCalledWith('D:/workspace'))
@@ -163,7 +167,6 @@ describe('ExportSettings', () => {
     vi.mocked(getBackupCapabilities).mockReturnValue({ ok: true, value: api })
     render(createElement(ExportSettings))
 
-    fireEvent.click(await screen.findByRole('button', { name: '取消' }))
     fireEvent.click(screen.getByRole('button', { name: '选择备份文件夹' }))
 
     expect(await screen.findByText('确认替换当前工作区')).toBeTruthy()
@@ -180,7 +183,6 @@ describe('ExportSettings', () => {
     try {
       render(createElement(ExportSettings))
 
-      fireEvent.click(await screen.findByRole('button', { name: '取消' }))
       fireEvent.click(await screen.findByRole('button', { name: '恢复' }))
 
       expect(confirm).toHaveBeenCalledWith(expect.stringContaining('替换当前工作区'))

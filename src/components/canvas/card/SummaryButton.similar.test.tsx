@@ -9,7 +9,7 @@ import { SummaryButton } from './SummaryButton'
 
 beforeEach(() => {
   useLibraryStore.setState({ sortBy: 'updatedAt', sortBeforeRelated: 'updatedAt', relatedSourceCardId: null })
-  usePanelStore.setState({ rightPanelCollapsed: true, rightPanelActiveTab: 'editor' })
+  usePanelStore.setState({ rightPanelCollapsed: true, rightPanelActiveTab: 'card' })
 })
 
 afterEach(cleanup)

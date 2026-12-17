@@ -2,7 +2,6 @@ import { useCallback, useRef } from 'react'
 import * as THREE from 'three'
 import type { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { usePanelStore } from '../../stores/panelStore'
-import { useViewStore } from '../../stores/viewStore'
 import type { HouseData, HouseWorldPosition } from './houseGeometry'
 
 interface ContourSlice {
@@ -72,9 +71,7 @@ export function useTopographyInteraction() {
       const hd = houseWorldPositions[hitIdx]
       if (!hd) return
 
-      useViewStore.getState().setEditingCardId(hd.cardId)
-      usePanelStore.getState().setRightPanelActiveTab('editor')
-      usePanelStore.getState().setRightPanelCollapsed(false)
+      usePanelStore.getState().openRightPanelPreview({ cardId: hd.cardId, kind: 'card' })
 
       const dir = new THREE.Vector3(hd.x, 0, hd.z).normalize()
       const targetPos = new THREE.Vector3(

@@ -24,19 +24,25 @@ function row(name: RegExp) {
 }
 
 describe('WorkspaceConflictDialog', () => {
-  it('lists the recorded, disk and backup versions with counts, deltas and times', () => {
+  it('shows the newer record and disk without a redundant older backup', () => {
     render(<WorkspaceConflictDialog mode="settings" conflict={conflict} latestBackup={backup} onChoice={vi.fn()} onRepair={vi.fn()} />)
 
     const dialog = screen.getByRole('dialog', { name: '修复工作区' })
     expect(within(dialog).getByText('1')).toBeTruthy()
     expect(within(dialog).getByText('2')).toBeTruthy()
-    expect(within(dialog).getByText('3')).toBeTruthy()
+    expect(within(dialog).queryByText('最近备份')).toBeNull()
     expect(within(dialog).queryByText(/推荐/)).toBeNull()
 
-    expect(row(/用元数据记录/).textContent).toContain('5 张卡片')
-    expect(row(/用元数据记录/).textContent).toContain('今天')
+    expect(row(/按记录修复/).textContent).toContain('5 张卡片')
+    expect(row(/按记录修复/).textContent).toContain('今天')
     expect(row(/当前磁盘文件/).textContent).toContain('6 张卡片')
     expect(within(row(/当前磁盘文件/)).getAllByText('+1')).toHaveLength(2)
+  })
+
+  it('shows only disk and backup when the backup is at least as recent as the record', () => {
+    render(<WorkspaceConflictDialog mode="settings" conflict={{ ...conflict, metadataTime: backup.createdAt }}
+      latestBackup={backup} onChoice={vi.fn()} onRepair={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: /按记录修复/ })).toBeNull()
     expect(row(/最近备份/).textContent).toContain('4 张卡片')
     expect(row(/最近备份/).textContent).toContain('上周')
     expect(within(row(/最近备份/)).getByText('−1')).toBeTruthy()
@@ -47,7 +53,7 @@ describe('WorkspaceConflictDialog', () => {
     const onChoice = vi.fn()
     render(<WorkspaceConflictDialog mode="settings" conflict={conflict} latestBackup={backup} onChoice={onChoice} onRepair={onRepair} />)
 
-    fireEvent.click(row(/用元数据记录/))
+    fireEvent.click(row(/按记录修复/))
     expect(screen.getByRole('dialog', { name: '确认修复工作区' })).toBeTruthy()
     expect(onRepair).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: '确认修复工作区' }))
@@ -87,7 +93,7 @@ describe('WorkspaceConflictDialog', () => {
     render(<WorkspaceConflictDialog loadError="读取 cards/a.json 失败" onPick={onPick} onChoice={vi.fn()} onRepair={vi.fn()} />)
 
     const dialog = screen.getByRole('dialog', { name: '修复工作区' })
-    expect(within(dialog).getByText('工作区无法完整加载。请选择要保留的文件版本，或换一个工作区。')).toBeTruthy()
+    expect(within(dialog).getByText('部分文件无法读取，请选择恢复方式。')).toBeTruthy()
     expect(within(dialog).getByText(/读取 cards\/a\.json 失败/)).toBeTruthy()
     expect(within(dialog).getByText('1')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '选择工作区' }))

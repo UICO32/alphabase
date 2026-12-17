@@ -53,6 +53,25 @@ it('captures live state for redo and drops the old branch on a new action', () =
   })
 })
 
+it('restores stack membership, order and positions across undo and redo', () => {
+  const { result } = renderHook(() => useHistory())
+  const separate = makeEntry(2)
+  const stacked = {
+    ...separate,
+    nodes: separate.nodes.map((node, index) => ({
+      ...node,
+      position: { x: index * 88, y: -index * 40 },
+      data: { ...node.data, stack: { id: 'stack', index } },
+    })),
+  }
+
+  act(() => {
+    result.current.record(stacked)
+    expect(result.current.undo(separate)).toEqual(stacked)
+    expect(result.current.redo(stacked)).toEqual(separate)
+  })
+})
+
 describe('useHistory memory limits', () => {
   it('should enforce maxHistory count', () => {
     const { result } = renderHook(() => useHistory({ maxHistory: 5 }))

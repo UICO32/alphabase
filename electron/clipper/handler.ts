@@ -7,11 +7,12 @@ import { extractBilibili } from './platforms/bilibili'
 import { extractYouTube } from './platforms/youtube'
 import { extractTwitter } from './platforms/twitter'
 import { extractXiaoyuzhou } from './platforms/xiaoyuzhou'
-import { downloadImages, replaceImageUrls } from './imageDownloader'
+import { downloadImages, replaceImageUrls, toMediaProtocolUrl } from './imageDownloader'
 import { turndown } from './turndown'
 import { loadConfig } from './cliConfig'
 import { execCli, cliExists } from './cliExecutor'
-import type { ClipRequest, ClipResult, ClipErrorBody } from './types'
+import { extractPageMeta } from './pageMeta'
+import type { ClipRequest, ClipResult, ClipErrorBody, ClipMeta } from './types'
 
 const CLI_PLATFORMS = ['twitter', 'bilibili', 'youtube', 'xiaoyuzhou']
 
@@ -253,4 +254,30 @@ export function registerClipperHandlers() {
   if (clipperRegistered) return
   clipperRegistered = true
   ipcMain.handle('clipper:clip', handleClip)
+  ipcMain.handle('clipper:meta', handleClipMeta)
+}
+
+async function handleClipMeta(_event: any, body: ClipRequest): Promise<ClipMeta> {
+  const { url, workspacePath } = body
+  log.info(`clip meta: ${url}`)
+  let rawHtml: string
+  try {
+    rawHtml = await fetchHtml(url)
+  } catch (err: any) {
+    if (err.name === 'TimeoutError' || err.code === 'TimeoutError') {
+      throw Object.assign(new Error('请求超时'), { code: 'TIMEOUT' })
+    }
+    if (err.code === 'FETCH_ERROR') throw err
+    throw Object.assign(new Error(`无法访问该页面 (${err.message})`), { code: 'FETCH_ERROR' })
+  }
+  const meta = extractPageMeta(url, rawHtml)
+  if (meta.coverImage && workspacePath) {
+    try {
+      const [cover] = await downloadImages([meta.coverImage], workspacePath, url)
+      if (cover) meta.coverImage = toMediaProtocolUrl(cover.localFilename, workspacePath)
+    } catch (err: any) {
+      log.warn(`cover download failed: ${err.message}`)
+    }
+  }
+  return meta
 }

@@ -1,6 +1,6 @@
 import { SuggestionMenuController, getDefaultReactSlashMenuItems } from '@blocknote/react'
 import type { DefaultReactSuggestionItem } from '@blocknote/react'
-import type { BlockNoteEditor } from '@blocknote/core'
+import { insertOrUpdateBlock, type BlockNoteEditor } from '@blocknote/core'
 
 export function CardSlashMenu({ editor }: { editor: BlockNoteEditor<any, any, any> }) {
   const getItems = async (query: string) => {
@@ -20,14 +20,7 @@ export function CardSlashMenu({ editor }: { editor: BlockNoteEditor<any, any, an
         </svg>
       ),
       onItemClick: () => {
-        const block = editor.getTextCursorPosition().block
-        if (block) {
-          editor.insertBlocks(
-            [{ type: 'imageRow', props: { urlsJson: '[]', captionsJson: '[]' } }],
-            block,
-            'after',
-          )
-        }
+        insertOrUpdateBlock(editor, { type: 'imageRow', props: { urlsJson: '[]', captionsJson: '[]' } })
       },
     }
     const items = [...defaultItems, imageRowItem]

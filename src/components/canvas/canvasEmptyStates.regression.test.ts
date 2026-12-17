@@ -33,7 +33,7 @@ describe('canvas empty-state regression contract', () => {
 
   it('keeps suggested-card node identity compatible with card resize', () => {
     expect(canvasSource).toMatch(/id: card\.id,[\s\S]*?cardId: card\.id,/)
-    expect(cardNodeSource).toContain('memo(({ id, data, selected }: NodeProps<CardNodeType>) =>')
+    expect(cardNodeSource).toContain('export const CardNode = memo(({ id, data, selected, dragging, width }: NodeProps<CardNodeType>) =>')
     expect(cardNodeSource).toMatch(/const handleResize[\s\S]*?n\.id === id/)
   })
 

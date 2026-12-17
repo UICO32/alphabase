@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
@@ -78,6 +78,110 @@ function readSelection(page: Page): Promise<SelectionState> {
 }
 
 test.describe('card editor text selection', () => {
+  test('预览点入换行后的段首和空表格单元格，文字插入点击的位置', async ({ page }) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'abase-caret-'))
+    try {
+      seedWorkspace(tmpDir)
+      const file = path.join(tmpDir, 'cards', `${CARD_ID}.json`)
+      const card = JSON.parse(fs.readFileSync(file, 'utf-8'))
+      card.content = JSON.stringify([
+        { type: 'paragraph', content: [{ type: 'text', text: '首行\n次行', styles: {} }] },
+        { type: 'table', content: { type: 'tableContent', rows: [{ cells: [[], [], []] }] } },
+        { type: 'paragraph', content: [] },
+      ])
+      fs.writeFileSync(file, JSON.stringify(card))
+      await installTestWorkspaceFs(page, tmpDir)
+      await page.goto('/')
+      const preview = page.locator('.card-preview-native')
+      const editor = page.locator('.ProseMirror')
+      const p = preview.locator('p').first()
+      await expect(p).toBeVisible()
+      const box = (await p.boundingBox())!
+      await page.mouse.click(box.x + 1, box.y + box.height * 0.75)
+      await expect(editor).toBeFocused()
+      await page.keyboard.insertText('甲')
+      await expect(editor.locator('p').first()).toContainText('甲次行')
+      await page.mouse.click(830, 300)
+      await preview.locator('td').nth(2).click()
+      await expect(editor).toBeFocused()
+      await page.keyboard.insertText('乙')
+      await expect(editor.locator('td').nth(2)).toHaveText('乙')
+      await expect(editor.locator('td').first()).toHaveText('')
+    } finally {
+      await page.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('预览直接反向拖选保留选区，抓手移动可撤销，加号在目标段后插入', async ({ page }) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'abase-block-tools-'))
+    try {
+      seedWorkspace(tmpDir)
+      await installTestWorkspaceFs(page, tmpDir)
+      await page.goto('/')
+      const node = page.locator('.react-flow__node').first()
+      const preview = node.locator('.card-preview-native p').first()
+      await expect(preview).toBeVisible()
+      const position = await node.boundingBox()
+      const range = await preview.evaluate(p => {
+        const range = document.createRange()
+        range.setStart(p.firstChild!, 1)
+        range.setEnd(p.firstChild!, 6)
+        const rect = range.getBoundingClientRect()
+        return { left: rect.left, right: rect.right, y: rect.top + rect.height / 2, text: range.toString() }
+      })
+      await page.mouse.move(range.right, range.y)
+      await page.mouse.down()
+      await page.mouse.move(range.left, range.y, { steps: 10 })
+      await page.mouse.up()
+      const editor = node.locator('.ProseMirror')
+      await expect(editor).toBeFocused()
+      await expect.poll(async () => (await readSelection(page)).selText).toBe(range.text)
+      const rows = editor.locator('p')
+      const first = rows.first()
+      const grip = page.getByRole('button', { name: '拖动块', exact: true })
+      await first.hover()
+      await expect(grip).toBeVisible()
+      const box = (await first.boundingBox())!
+      const handle = (await grip.boundingBox())!
+      expect(Math.abs(handle.y + handle.height / 2 - box.y - box.height / 2)).toBeLessThan(1)
+      const second = (await rows.nth(1).boundingBox())!
+      const y = handle.y + handle.height / 2
+      const edge = position!.x - 2
+      await page.mouse.move(edge, y, { steps: 20 })
+      await expect(grip).toBeVisible({ timeout: 500 })
+      // 沿边框稍微偏离按钮高度，再斜着移回抓手。
+      await page.mouse.move(edge, y + 17, { steps: 5 })
+      await expect(grip).toBeVisible({ timeout: 500 })
+      await page.mouse.move(handle.x + handle.width / 2, y, { steps: 8 })
+      await expect(grip).toBeVisible({ timeout: 500 })
+      await page.mouse.down()
+      await page.mouse.move(second.x + 40, second.y + second.height - 1, { steps: 10 })
+      await expect(page.locator('.card-block-drop-line')).toBeVisible()
+      await page.mouse.up()
+      await expect(first).toContainText('第二段')
+      await expect(rows.nth(1)).toContainText('第一段')
+      await page.keyboard.press('ControlOrMeta+z')
+      await expect(first).toContainText('第一段')
+      await first.hover()
+      const plus = (await page.getByRole('button', { name: '插入块', exact: true }).boundingBox())!
+      await page.mouse.move(plus.x + plus.width / 2, plus.y + plus.height / 2, { steps: 24 })
+      await page.mouse.down()
+      await page.mouse.move(plus.x + plus.width / 2 + 1, plus.y + plus.height / 2)
+      await page.mouse.up()
+      await page.locator('.bn-suggestion-menu-item').first().click()
+      await page.keyboard.insertText('新插入的标题')
+      await expect(editor.locator('.bn-block-content').nth(1)).toHaveText('新插入的标题')
+      await expect(editor.locator('.bn-block-content').nth(2)).toContainText('第二段')
+      expect((await node.boundingBox())!.x).toBe(position!.x)
+      await page.mouse.click(830, 300)
+      await expect(node.locator('.card-preview-native')).toContainText('新插入的标题')
+    } finally {
+      await page.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
   test('空标题下的正文、空行、引用和表格在预览与编辑时布局一致', async ({ page }) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'abase-card-layout-'))
     try {
@@ -132,6 +236,52 @@ test.describe('card editor text selection', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   })
+
+  test('侧边编辑由卡片图标开启，画布失焦后仍保留编辑目标', async ({ page }) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'abase-side-edit-'))
+    seedWorkspace(tmpDir)
+    await installTestWorkspaceFs(page, tmpDir)
+    try {
+      await page.goto('/')
+      const card = page.locator('.card-node-default')
+      const openPanel = page.getByRole('button', { name: '打开右侧面板' })
+      const panel = page.locator('[data-right-panel-content]')
+      const cardTab = panel.getByRole('tab', { name: '卡片', exact: true })
+      const editorTab = panel.getByRole('tab', { name: '编辑', exact: true })
+      const preview = card.locator('.card-preview-native p').first()
+      await expect(preview).toBeVisible()
+      if (await openPanel.isVisible()) await openPanel.click()
+      await preview.click()
+      const inlineEditor = card.locator('.ProseMirror')
+      await expect(inlineEditor).toBeFocused()
+      await expect(editorTab).toHaveCount(0)
+
+      const openEditor = card.getByRole('button', { name: '在右侧面板中编辑' })
+      await openEditor.click()
+      await expect(cardTab).toHaveAttribute('aria-selected', 'true')
+      await expect(editorTab).toHaveAttribute('aria-selected', 'true')
+      const sideEditor = panel.locator('.ProseMirror')
+      await expect(sideEditor).toContainText('第一段：从尾部选中到段落头部测试')
+
+      const paragraphStart = { position: { x: 1, y: 8 } }
+      await card.locator('.card-body p').first().click(paragraphStart)
+      await expect(inlineEditor).toBeFocused()
+      await page.keyboard.insertText('画布输入')
+      await sideEditor.locator('p').first().click(paragraphStart)
+      await expect(sideEditor).toBeFocused()
+      await expect(sideEditor).toContainText('画布输入')
+      await page.keyboard.insertText('侧栏输入')
+      await expect(sideEditor.locator('p').first()).toHaveText(/^侧栏输入画布输入/)
+
+      await panel.getByRole('tab', { name: '卡片库', exact: true }).click()
+      await cardTab.click()
+      await editorTab.click()
+      await expect(sideEditor.locator('p').first()).toHaveText(/^侧栏输入画布输入/)
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
   test('窄卡片头部无重叠，边缘热区稳定，正文显示文本光标，色块可直接选择', async ({ page }) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'abase-card-chrome-'))
     seedWorkspace(tmpDir, 200)
@@ -178,7 +328,7 @@ test.describe('card editor text selection', () => {
       const handle = (await edit.boundingBox())!
       await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
       await page.mouse.down()
-      await page.mouse.move(handle.x + 70, handle.y + 35, { steps: 10 })
+      await page.mouse.move(handle.x + handle.width / 2 + 70, handle.y + handle.height / 2 + 35, { steps: 10 })
       await page.mouse.up()
       await expect.poll(async () => (await card.boundingBox())!.x).toBeGreaterThan(bounds.x + 40)
       await expect(card.locator('.ProseMirror')).toHaveCount(0)
@@ -288,6 +438,42 @@ test.describe('card editor text selection', () => {
     }
   })
 
+  for (const previewSide of ['左', '右']) {
+    const editorSide = previewSide === '左' ? '右' : '左'
+    test(`${previewSide}边距从预览定位到段首，编辑后${editorSide}边距也定位到段首`, async ({ page }) => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hepta-side-caret-'))
+      seedWorkspace(tmpDir, 270)
+      await installTestWorkspaceFs(page, tmpDir)
+      try {
+        await page.goto('/')
+        const node = page.locator(`.react-flow__node[data-id="${CARD_ID}"]`)
+        const preview = node.locator('.card-preview-native')
+        const editor = node.locator('.ProseMirror')
+        const clickSide = async (root: Locator, paragraphIndex: number, side: string) => {
+          const bounds = (await root.boundingBox())!
+          const paragraph = (await root.locator('p').nth(paragraphIndex).boundingBox())!
+          const x = side === '左' ? bounds.x - 8 : bounds.x + bounds.width + 8
+          await page.mouse.click(x, paragraph.y + paragraph.height - 8)
+        }
+
+        await clickSide(preview, 1, previewSide)
+        await expect(editor).toBeFocused()
+        await page.keyboard.insertText('Z')
+        await expect(editor.locator('p').nth(1)).toHaveText(/^Z第二段/)
+        await expect(editor.locator('p').first()).toHaveText(/^第一段/)
+
+        await clickSide(editor, 1, editorSide)
+        await expect(editor).toBeFocused()
+        await page.keyboard.insertText('Y')
+        await expect(editor.locator('p').nth(1)).toHaveText(/^YZ第二段/)
+        await expect(editor.locator('p').first()).toHaveText(/^第一段/)
+      } finally {
+        await page.close()
+        fs.rmSync(tmpDir, { recursive: true, force: true })
+      }
+    })
+  }
+
   test('新卡粘贴后立即切卡不丢内容，空卡仍会清理', async ({ page }) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hepta-new-paste-'))
     seedWorkspace(tmpDir)
@@ -322,7 +508,7 @@ test.describe('card editor text selection', () => {
     }
   })
 
-  test('长卡滚动到第 900 段后点击，输入仍在目标段内', async ({ page }) => {
+  test('长卡保留编辑时的滚动位置，重新进入编辑仍定位到点击段落', async ({ page }) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hepta-long-caret-'))
     seedWorkspace(tmpDir)
     const file = path.join(tmpDir, 'cards', CARD_ID + '.json')
@@ -335,13 +521,79 @@ test.describe('card editor text selection', () => {
     await installTestWorkspaceFs(page, tmpDir)
     try {
       await page.goto('/')
-      const target = page.locator('.react-flow__node .card-preview-native p').nth(899)
+      const node = page.locator(`.react-flow__node[data-id="${CARD_ID}"]`)
+      const body = node.locator('.card-body-text')
+      const target = node.locator('.card-preview-native p').nth(899)
       await target.scrollIntoViewIfNeeded()
       await target.click({ position: { x: 1, y: 8 } })
       await page.keyboard.insertText('Z')
-      const inserted = page.locator('.react-flow__node .ProseMirror p').nth(899)
+      const inserted = node.locator('.ProseMirror p').nth(899)
       await expect(inserted).toHaveText('Z第900段文字')
       await expect(inserted).toBeInViewport()
+
+      await node.locator('.ProseMirror p').first().click()
+      await expect.poll(() => body.evaluate(el => el.scrollTop)).toBeLessThan(10)
+      await body.hover()
+      const getScrollMetrics = () => body.evaluate(el => ({ top: el.scrollTop, content: el.scrollHeight, viewport: el.clientHeight }))
+      await page.mouse.wheel(0, 30_000)
+      await expect.poll(async () => {
+        const { top, content, viewport } = await getScrollMetrics()
+        return content - viewport - top
+      }).toBeLessThanOrEqual(1)
+      const edited = await getScrollMetrics()
+      expect(edited.top).toBeGreaterThan(20_000)
+      await page.mouse.click(810, 150)
+      await expect(node).not.toHaveClass(/selected/)
+      await expect(node.locator('.ProseMirror')).toHaveCount(0)
+      await expect.poll(async () => {
+        const { top, content, viewport } = await getScrollMetrics()
+        return Math.abs(Math.min(edited.top, content - viewport) - top)
+      }).toBeLessThanOrEqual(1)
+
+      const visiblePreview = await node.locator('.card-preview-native p').evaluateAll(paragraphs => {
+        const viewport = paragraphs[0].closest('.card-body-text')!.getBoundingClientRect()
+        return paragraphs.findIndex(paragraph => {
+          const rect = paragraph.getBoundingClientRect()
+          return rect.top >= viewport.top + 30 && rect.bottom <= viewport.bottom
+        })
+      })
+      expect(visiblePreview).toBeGreaterThan(800)
+      await node.locator('.card-preview-native p').nth(visiblePreview).click({ position: { x: 1, y: 8 } })
+      await page.keyboard.insertText('Q')
+      const reentered = node.locator('.ProseMirror p').nth(visiblePreview)
+      await expect(reentered).toHaveText(`Q第${visiblePreview + 1}段文字`)
+      await expect(reentered).toBeInViewport()
+    } finally {
+      await page.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('粘贴长正文后立即退出编辑，预览仍停在刚浏览的位置', async ({ page }) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hepta-scroll-paste-'))
+    seedWorkspace(tmpDir)
+    await installTestWorkspaceFs(page, tmpDir)
+    try {
+      await page.goto('/')
+      const node = page.locator(`.react-flow__node[data-id="${CARD_ID}"]`)
+      await node.locator('.card-preview-native p').first().click()
+      const editor = node.locator('.ProseMirror')
+      await expect(editor).toBeFocused()
+      const editedScroll = await editor.evaluate(el => {
+        const html = Array.from({ length: 100 }, (_, index) => `<p>粘贴段落${index + 1}</p>`).join('')
+        const clipboardData = new DataTransfer()
+        clipboardData.setData('text/html', html)
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+        const body = el.closest('.card-body-text')!
+        body.scrollTop = body.scrollHeight / 2
+        return body.scrollTop
+      })
+      expect(editedScroll).toBeGreaterThan(500)
+      await page.mouse.click(810, 150)
+      await expect(node).not.toHaveClass(/selected/)
+      const body = node.locator('.card-body-text')
+      await expect.poll(async () => Math.abs(await body.evaluate(el => el.scrollTop) - editedScroll)).toBeLessThanOrEqual(1)
+      await expect(node.locator('.card-preview-native p', { hasText: '粘贴段落61' })).toBeInViewport()
     } finally {
       await page.close()
       fs.rmSync(tmpDir, { recursive: true, force: true })

@@ -1,3 +1,50 @@
+.card-block-tools:not([hidden]) {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  pointer-events: none;
+  color: var(--fg-secondary);
+  user-select: none;
+}
+
+.card-block-tools button {
+  position: relative;
+  pointer-events: auto;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 24px;
+  background: var(--surface-card);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+/* 扩大上下命中区，保持图标中心与正文首行对齐。 */
+.card-block-tools button::before {
+  content: "";
+  position: absolute;
+  inset: -10px 0;
+}
+
+.card-block-tools button:hover {
+  color: var(--fg-primary);
+  background: var(--surface-hover);
+}
+
+.card-block-tools button:last-of-type {
+  touch-action: none;
+  cursor: grab;
+}
+
+.card-block-tools button:last-of-type:active { cursor: grabbing; }
+
+.card-block-drop-line {
+  position: fixed;
+  height: 2px;
+  background: var(--brand);
+  pointer-events: none;
+}
+
 .card-blocknote-editor {
   position: relative;
   font-size: var(--content-font-size, 14px);
@@ -137,6 +184,27 @@
   font-feature-settings: "liga" 0;
 }
 
+.card-body-text :is(.card-blocknote-editor, .card-preview-native) {
+  --card-h1: 1.8em;
+  --card-h2: 1.45em;
+  --card-h3: 1.15em;
+}
+
+.card-body-text [data-content-type="heading"],
+.card-body-text .card-preview-native h1:not(.bn-inline-content) {
+  font-size: var(--card-h1) !important;
+}
+
+.card-body-text [data-content-type="heading"][data-level="2"],
+.card-body-text .card-preview-native h2:not(.bn-inline-content) {
+  font-size: var(--card-h2) !important;
+}
+
+.card-body-text [data-content-type="heading"][data-level="3"],
+.card-body-text .card-preview-native h3:not(.bn-inline-content) {
+  font-size: var(--card-h3) !important;
+}
+
 /* BlockNote 默认把标题设为 700；卡片内容区统一为 600，编辑与预览一致。 */
 .card-blocknote-editor .bn-editor :is(strong, b, th),
 .card-preview-native.bn-editor :is(strong, b, th),
@@ -154,6 +222,11 @@
 .card-preview-native .bn-inline-content {
   overflow-wrap: break-word;
   white-space: break-spaces;
+}
+
+.card-body-text .card-preview-native :is(.bn-inline-content:not(table), td > p, th > p) {
+  user-select: text;
+  cursor: text;
 }
 
 /* 编辑器用 trailingBreak 撑起空行；预览补相同的行盒，不向正文写入字符。 */
@@ -281,6 +354,25 @@
 .card-preview-native .bn-container { --bn-colors-editor-background: transparent; }
 .card-preview-native .bn-editor,
 .card-preview-native .ProseMirror { background-color: transparent !important; padding-inline: 0 !important; padding: 0 !important; }
+
+/* 右侧面板阅读/编辑共用字号与行距，避免两套视图切换时跳变 */
+.right-panel-reader {
+  font-size: var(--editor-font-size, 15px);
+  line-height: var(--editor-line-height, 1.7);
+}
+.right-panel-reader .card-editor-entry,
+.right-panel-reader .card-preview-native,
+.right-panel-reader .card-blocknote-editor,
+.right-panel-reader .bn-editor,
+.right-panel-reader .ProseMirror {
+  font-size: var(--editor-font-size, 15px) !important;
+  line-height: var(--editor-line-height, 1.7) !important;
+}
+.right-panel-reader .bn-block-outer,
+.right-panel-reader .bn-block-content,
+.right-panel-reader .bn-inline-content {
+  line-height: var(--editor-line-height, 1.7) !important;
+}
 
 /* Remove interactive states (selection highlight, drag cursor, etc.) */
 .card-preview-native .ProseMirror-selectednode > * { outline: none !important; }

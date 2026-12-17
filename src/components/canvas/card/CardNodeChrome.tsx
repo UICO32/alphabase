@@ -25,8 +25,13 @@ interface CardNodeChromeProps {
   darkMode: boolean
   isOutcome: boolean
   relatedDragTarget: boolean
-  width: number
-  height: number
+  width: number | 'fit-content'
+  height: number | 'auto'
+  minHeight?: number
+  maxHeight?: number
+  resizeAxis?: 'both' | 'x'
+  resizeEnabled?: boolean
+  floatingActions?: boolean
   onMouseEnter: () => void
   onMouseLeave: () => void
   onMouseDownCapture: (event: MouseEvent<HTMLDivElement>) => void
@@ -58,6 +63,11 @@ export function CardNodeChrome({
   relatedDragTarget,
   width,
   height,
+  minHeight = 120,
+  maxHeight,
+  resizeAxis = 'both',
+  resizeEnabled = true,
+  floatingActions = false,
   onMouseEnter,
   onMouseLeave,
   onMouseDownCapture,
@@ -73,6 +83,7 @@ export function CardNodeChrome({
   const multiSelected = useContext(MultiSelectContext)
   // 多选时隐藏卡片自身的选中态蓝色边框/阴影（整体缩放框已代表选中范围）
   const showSelected = selected && !multiSelected
+  const canResize = resizeEnabled && !multiSelected && !collapsed && !connecting
   const activeBorderColor = showSelected
     ? 'var(--card-selected-border)'
     : editing
@@ -134,7 +145,8 @@ export function CardNodeChrome({
   return (
     <div
       className={cardClasses}
-      data-resize-edges={!multiSelected && !collapsed && !connecting}
+      data-resize-edges={canResize}
+      data-resize-axis={resizeAxis}
       style={style}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
@@ -142,10 +154,11 @@ export function CardNodeChrome({
       onClick={onClick}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {(hovered || selected) && !multiSelected && !collapsed && !connecting && (
+      {(hovered || selected) && canResize && (
         <NodeResizer
           minWidth={200}
-          minHeight={120}
+          minHeight={minHeight}
+          maxHeight={maxHeight}
           isVisible
           handleClassName="canvas-card-resize-corner"
           lineClassName="canvas-card-resize-edge"
@@ -155,19 +168,37 @@ export function CardNodeChrome({
 
       <CardHandles />
 
-      <CardActionBar
-        cardId={cardId}
-        color={color}
-        collapsed={collapsed}
-        collapsedTitle={collapsedTitle}
-        isHovered={hovered}
-        selected={selected}
-        isConnecting={connecting}
-        onToggleCollapse={onToggleCollapse}
-        onRemoveFromBoard={onRemoveFromBoard}
-        onMoveToBoard={onMoveToBoard}
-        onColorChange={onColorChange}
-      />
+      {floatingActions ? (
+        <div className="card-floating-actions absolute inset-x-0 top-0 z-20">
+          <CardActionBar
+            cardId={cardId}
+            color={color}
+            collapsed={collapsed}
+            collapsedTitle={collapsedTitle}
+            isHovered={hovered}
+            selected={selected}
+            isConnecting={connecting}
+            onToggleCollapse={onToggleCollapse}
+            onRemoveFromBoard={onRemoveFromBoard}
+            onMoveToBoard={onMoveToBoard}
+            onColorChange={onColorChange}
+          />
+        </div>
+      ) : (
+        <CardActionBar
+          cardId={cardId}
+          color={color}
+          collapsed={collapsed}
+          collapsedTitle={collapsedTitle}
+          isHovered={hovered}
+          selected={selected}
+          isConnecting={connecting}
+          onToggleCollapse={onToggleCollapse}
+          onRemoveFromBoard={onRemoveFromBoard}
+          onMoveToBoard={onMoveToBoard}
+          onColorChange={onColorChange}
+        />
+      )}
 
       {children}
     </div>

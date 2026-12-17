@@ -5,10 +5,17 @@ import { useStore } from 'zustand'
 import { useCardStore, useCard } from '../../stores/cardStore'
 import { useViewStore } from '../../stores/viewStore'
 import { useLibraryStore } from '../../stores/libraryStore'
+import { usePanelStore } from '../../stores/panelStore'
 import { getCardTextColor } from './utils/cardStyles'
 import { connectionMediator } from './utils/connectionMediator'
 import type { CardNodeData } from '../../types/card'
-import { COLLAPSED_CARD_HEIGHT, DEFAULT_CARD_WIDTH, DEFAULT_CARD_HEIGHT } from '../../types/card'
+import {
+  CARD_LAYOUTS,
+  COLLAPSED_CARD_HEIGHT,
+  DEFAULT_CARD_WIDTH,
+  DEFAULT_CARD_HEIGHT,
+  MAX_AUTO_CARD_HEIGHT,
+} from '../../types/card'
 import { useIsDarkMode } from '../../hooks/useIsDarkMode'
 import { useFrameInteraction } from './utils/frameInteraction'
 import { useAIStore } from '../../stores/aiStore'
@@ -23,18 +30,25 @@ import type { FrameNodeData } from './FrameNode'
 import { computeLayout, type FrameLayout } from './utils/frameLayouts'
 import { useCardNodeActions } from './useCardNodeActions'
 import { useCardNodeEditing } from './useCardNodeEditing'
-import { isBelowEditorContent } from '../../utils/caretScan'
+import { captureSideCaret, isBelowEditorContent, isTextHit } from '../../utils/caretScan'
 import { useBoardStore } from '../../stores/boardStore'
 import { useProjectStore } from '../../stores/projectStore'
 import { embeddingStore } from '../../stores/embeddingStore'
+import { emit } from '../../stores/eventBus'
+import { getCardLayout, getVideoEmbedUrl, inferContentKind } from '../../utils/clipCards'
+import { stackSize } from './utils/cardStack'
+import { useStackCardPresentation } from './card/stackCardPresentation'
+import { StackCard } from './card/StackCard'
+import { AnnotationStrip } from './card/AnnotationStrip'
 
 type CardNodeType = Node<CardNodeData, 'card'>
 
 const EMPTY_COLLAPSED_TEXT = { title: '', body: '' }
 
-export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) => {
+export const CardNode = memo(({ id, data, selected, dragging, width }: NodeProps<CardNodeType>) => {
   const isCollapsed = data.collapsed ?? false
   const isInFrame = !!data.frameId
+  const stack = isInFrame ? undefined : data.stack
   const isLassoSelected = useFrameInteraction(s => s.lassoSelectedCardIds.has(data.cardId))
   const isRelatedDragTarget = useStore(
     embeddingStore,
@@ -45,6 +59,8 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
   const { setNodes, setEdges, getNode, getEdges } = useReactFlow()
   const isDarkMode = useIsDarkMode()
   const card = useCard(data.cardId)
+  const contentKind = card ? inferContentKind(card) : null
+  const isClipVisual = contentKind === 'web' || contentKind === 'video'
   const updateCard = useCardStore((s) => s.updateCard)
   const hasSummaryBubble = useAIStore(s => s.streamingCardId === data.cardId && (s.isStreaming || !!s.streamingText))
   // 主题成果状态：当前画布为主题且该卡片被标记为成果
@@ -66,6 +82,7 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
     updateCard,
     setNodes,
   })
+  const stackPresentation = useStackCardPresentation(stack?.id, id, isHovered, isEditing, dragging)
 
   // 直接读取下沉到 card data 的 frameLayout，避免每次 render 调用 getNode(frameId)
   // —— useReactFlow().getNode 订阅整个 nodes store，会让所有卡片在任何节点变化时重渲染。
@@ -142,9 +159,9 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
   }, [showMiniCard, data.frameId, data.cardId, setNodes])
 
   useEffect(() => {
-    if (!isCollapsed || getNode(id)?.height === COLLAPSED_CARD_HEIGHT) return
+    if (stack || !isCollapsed || getNode(id)?.height === COLLAPSED_CARD_HEIGHT) return
     setNodes(nds => nds.map(n => n.id === id ? { ...n, height: COLLAPSED_CARD_HEIGHT } : n))
-  }, [isCollapsed, id, getNode, setNodes])
+  }, [stack, isCollapsed, id, getNode, setNodes])
 
   const isConnecting = useSyncExternalStore(
     connectionMediator.subscribe.bind(connectionMediator),
@@ -168,13 +185,34 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
   // 此时浏览器的 click 目标是内边距。若照常 focusAtCoords，刚选中的文本会被清成光标。
   const mouseDownPointRef = useRef<{ x: number; y: number; inText: boolean } | null>(null)
   const handleMouseDownCapture = useCallback((e: React.MouseEvent) => {
-    mouseDownPointRef.current = {
-      x: e.clientX, y: e.clientY,
-      inText: !!(e.target as Element).closest('[contenteditable="true"]'),
+    const target = e.target as Element
+    const inText = !!target.closest('[contenteditable="true"]')
+    mouseDownPointRef.current = { x: e.clientX, y: e.clientY, inText }
+    if (!isEditing && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      const preview = target.closest<HTMLElement>('.card-preview-native')
+      if (preview && !target.closest('a, button, input, [data-card-id], [data-tag-name]') &&
+          isTextHit(preview, e.clientX, e.clientY)) {
+        // 仅在字形上开始原生拖选，段落右侧空白仍可拖卡片。
+        e.stopPropagation()
+      }
     }
-  }, [])
+    if (!isEditing || inText || e.button !== 0 || e.ctrlKey || e.metaKey) return
+
+    const editor = target.closest('.card-body-text')?.querySelector<HTMLElement>('.ProseMirror')
+    if (editor && captureSideCaret(editor, e.clientX, e.clientY)) {
+      // 侧边距默认会使正文失焦，须留住编辑器让 click 完成光标定位。
+      e.preventDefault()
+    }
+  }, [isEditing])
 
   const handleResize = useCallback((params: { width: number; height: number; x?: number; y?: number }) => {
+    if (useCardStore.getState().cards[data.cardId]?.autoHeight) {
+      useCardStore.getState().updateCard(data.cardId, { autoHeight: false })
+    }
+    const latestCard = useCardStore.getState().cards[data.cardId]
+    const lockedHeight = latestCard && isClipVisual
+      ? CARD_LAYOUTS[getCardLayout(latestCard)].height
+      : params.height
     setNodes((nds) =>
       nds.map((n) =>
         n.id === id
@@ -185,14 +223,38 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
               ...(params.x !== undefined && params.y !== undefined
                 ? { position: { x: params.x, y: params.y } }
                 : {}),
-              data: { ...n.data, width: params.width, height: params.height },
+              data: { ...n.data, width: params.width, height: lockedHeight },
               width: params.width,
-              height: params.height,
+              height: lockedHeight,
             }
           : n,
       ),
     )
-  }, [id, setNodes])
+  }, [data.cardId, id, isClipVisual, setNodes])
+
+  const clipLayoutHeight = isClipVisual && card ? CARD_LAYOUTS[getCardLayout(card)].height : null
+  useEffect(() => {
+    if (stack || clipLayoutHeight == null || isCollapsed) return
+    if (Math.abs((data.height ?? DEFAULT_CARD_HEIGHT) - clipLayoutHeight) <= 1) return
+    setNodes((nds) => nds.map((node) =>
+      node.id === id
+        ? { ...node, height: clipLayoutHeight, data: { ...node.data, height: clipLayoutHeight } }
+        : node,
+    ))
+  }, [stack, clipLayoutHeight, data.height, id, isCollapsed, setNodes])
+
+  const dataHeightRef = useRef<number>((data.height ?? DEFAULT_CARD_HEIGHT) as number)
+  dataHeightRef.current = (data.height ?? DEFAULT_CARD_HEIGHT) as number
+  const handleAutoHeight = useCallback((contentHeight: number) => {
+    if (!card?.autoHeight) return
+    const target = Math.round(Math.min(MAX_AUTO_CARD_HEIGHT, Math.max(DEFAULT_CARD_HEIGHT, contentHeight + 52)))
+    if (Math.abs(target - dataHeightRef.current) <= 2) return
+    setNodes((nds) => nds.map((node) =>
+      node.id === id
+        ? { ...node, height: target, data: { ...node.data, height: target } }
+        : node,
+    ))
+  }, [card?.autoHeight, id, setNodes])
 
   const handleNavigateToCard = useCallback((targetCardId: string) => {
     useViewStore.getState().openCardEditor(targetCardId)
@@ -227,6 +289,35 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
       // 点击划词工具栏、图片工具栏等编辑器浮层时，不要把光标移到点击坐标——
       // 这些按钮有自己的行为，focusAtCoords 会破坏当前选区并把光标插到按钮下方。
       if (target.closest('.bn-formatting-toolbar, .bn-link-toolbar, .bn-suggestion-menu, .bn-ui-container, .image-toolbar')) return
+      // 右侧正在展示某张卡片时，点击另一张卡片让面板跟随切换，而不是继续锚定在原卡。
+      const panel = usePanelStore.getState()
+      if (!panel.rightPanelCollapsed && panel.rightPanelActiveTab === 'card' && panel.rightPanelCard) {
+        const currentMode = panel.rightPanelCard.mode
+        const clickedKind = card ? inferContentKind(card) : null
+        const clickedWebOnly = clickedKind === 'web' || clickedKind === 'video'
+        const nextMode = clickedWebOnly
+          ? 'web' as const
+          : currentMode === 'web'
+            ? (card?.sourceUrl ? 'web' as const : 'read' as const)
+            : currentMode
+        // 同一张卡片的点击仍交给下面的画布内编辑逻辑。
+        if (panel.rightPanelCard.cardId !== data.cardId) {
+          emit('flush-card-editors', undefined)
+          panel.openRightPanelCard(data.cardId, nextMode)
+          if (nextMode === 'web' && card?.sourceUrl) {
+            const kind = inferContentKind(card)
+            useLibraryStore.getState().setWebviewUrl(
+              kind === 'video' ? getVideoEmbedUrl(card.sourceUrl) : card.sourceUrl,
+              data.cardId,
+            )
+          } else if (nextMode !== 'web') {
+            useLibraryStore.getState().setWebviewUrl(null)
+          }
+          return
+        }
+      }
+      // 网页/视频卡片主体是封面与操作区，不进入正文编辑。
+      if (isClipVisual) return
       const body = target.closest('.card-body')
       const documentRoot = body?.querySelector<HTMLElement>(isEditing ? '.ProseMirror' : '.card-preview-native')
       const appendParagraph = !!documentRoot && isBelowEditorContent(documentRoot, e.clientY)
@@ -239,21 +330,23 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
         if (down?.inText && window.getSelection()?.type === 'Range') return
         // 拖动过的点击（选区手势收尾）不重定位光标，保留用户刚做出的选区。
         if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return
-        editorRef.current?.focusAtCoords({ x: e.clientX, y: e.clientY, appendParagraph })
+        const anchor = documentRoot && !appendParagraph
+          ? captureSideCaret(documentRoot, e.clientX, e.clientY)
+          : undefined
+        editorRef.current?.focusAtCoords({ x: e.clientX, y: e.clientY, anchor, appendParagraph })
         return
       }
       if (card) {
-        const preview = target.closest<HTMLElement>('.card-preview-native')
-        // 在 preview 被编辑态替换前，用浏览器原生命中测试同步取得文本位置。
+        // 在预览被编辑态替换前，同步取得点击对应的文本位置。
         beginEditingAt({
           x: e.clientX,
           y: e.clientY,
           appendParagraph,
-          previewElement: preview ?? undefined,
+          previewElement: documentRoot ?? undefined,
         })
       }
     },
-    [isConnectionTarget, isNearbyTarget, data.cardId, card, isEditing, isCollapsed, beginEditingAt, editorRef],
+    [isConnectionTarget, isNearbyTarget, data.cardId, card, isEditing, isCollapsed, isClipVisual, beginEditingAt, editorRef],
   )
 
   const {
@@ -301,17 +394,31 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
   }
 
   const textColor = getCardTextColor(data.color, isDarkMode)
-  const nodeHeight = isCollapsed ? COLLAPSED_CARD_HEIGHT : (data.height ?? DEFAULT_CARD_HEIGHT) as number
+  const nodeHeight = isCollapsed
+    ? COLLAPSED_CARD_HEIGHT
+    : (clipLayoutHeight ?? data.height ?? DEFAULT_CARD_HEIGHT) as number
+  const stackedSize = stack ? stackSize({
+    id,
+    data,
+    position: { x: 0, y: 0 },
+    measured: isEditing ? { width } : undefined,
+  }) : undefined
+  const isStackBack = !!stack && stack.index > 0
+  const stackAutoHeight = !!stack && !isStackBack && !isCollapsed
+    && (isEditing || (!isClipVisual && card.viewMode !== 'web'))
+  const stackAutoWidth = stackAutoHeight && !isEditing
   // 折叠态才需要正文摘要：展开的卡片不需要 previewHTML 渲染和整段 content 解析，
   // 编辑时每次落盘提交都会重渲染本节点，这里省掉的是随正文规模线性增长的开销。
   const collapsedText = isCollapsed
-    ? extractCollapsedCardText(
-        card.content,
-        card.previewHTML || useCardStore.getState().getPreviewHTML(data.cardId) || '',
-      )
+    ? isClipVisual
+      ? { title: card.title || '', body: card.excerpt || '' }
+      : extractCollapsedCardText(
+          card.content,
+          card.previewHTML || useCardStore.getState().getPreviewHTML(data.cardId) || '',
+        )
     : EMPTY_COLLAPSED_TEXT
 
-  return (
+  const chrome = (
     <CardNodeChrome
       cardId={data.cardId}
       color={data.color}
@@ -329,8 +436,13 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
       darkMode={isDarkMode}
       isOutcome={isOutcome}
       relatedDragTarget={isRelatedDragTarget}
-      width={(data.width ?? DEFAULT_CARD_WIDTH) as number}
-      height={nodeHeight}
+      width={isStackBack ? 360 : stackAutoWidth ? 'fit-content' : stackedSize?.width ?? data.width ?? DEFAULT_CARD_WIDTH}
+      height={isStackBack ? 360 : stackAutoHeight ? 'auto' : stackedSize?.height ?? nodeHeight}
+      minHeight={clipLayoutHeight ?? (card.autoHeight || (contentKind === 'article' && !!card.sourceUrl) ? DEFAULT_CARD_HEIGHT : undefined)}
+      maxHeight={clipLayoutHeight ?? undefined}
+      resizeAxis={isClipVisual ? 'x' : 'both'}
+      resizeEnabled={!stack}
+      floatingActions={isClipVisual && !isCollapsed}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
       onMouseDownCapture={handleMouseDownCapture}
@@ -346,12 +458,18 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
           body={collapsedText.body}
           isEmpty={!collapsedText.title && !collapsedText.body}
           textColor={textColor}
+          thumbnailUrl={isClipVisual ? card.coverImage : undefined}
+          thumbnailFallback={
+            isClipVisual
+              ? (card.siteName || card.title || '').slice(0, 1).toUpperCase() || undefined
+              : undefined
+          }
         />
       ) : (
         <>
           <CardContent
             isEditing={isEditing}
-            isSelected={!!selected}
+            isSelected={!!selected || stackPresentation.active}
             cardId={data.cardId}
             content={card.content}
             previewHTML={card.previewHTML}
@@ -365,14 +483,41 @@ export const CardNode = memo(({ id, data, selected }: NodeProps<CardNodeType>) =
             textColor={textColor}
             onNavigateToCard={handleNavigateToCard}
             onTagClick={handleTagClick}
+            onAutoHeight={!stack && card.autoHeight && contentKind === 'article' ? handleAutoHeight : undefined}
           />
-          <ZoomPreview
-            cardId={data.cardId}
-            content={card.content}
-            previewHTML={card.previewHTML}
-          />
+          {!isClipVisual && !(stack && (stackPresentation.active || isEditing)) && (
+            <ZoomPreview
+              cardId={data.cardId}
+              content={card.content}
+              previewHTML={card.previewHTML}
+            />
+          )}
         </>
       )}
     </CardNodeChrome>
+  )
+
+  if (!stack || !stackedSize) {
+    return <>
+      {chrome}
+      {!isInFrame && (selected || data.annotationText || isEditing) &&
+        <AnnotationStrip nodeId={id} text={data.annotationText} dragging={dragging}
+          color={data.color} darkMode={isDarkMode} />}
+    </>
+  }
+
+  return (
+    <StackCard
+      nodeId={id}
+      index={stack.index}
+      width={stackedSize.width}
+      height={stackedSize.height}
+      active={stackPresentation.active}
+      muted={stackPresentation.muted}
+      autoHeight={stackAutoHeight}
+      autoWidth={stackAutoWidth}
+    >
+      {chrome}
+    </StackCard>
   )
 })

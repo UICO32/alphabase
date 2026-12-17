@@ -168,6 +168,13 @@ html, body, #root {
   transform: none;
 }
 
+/* 剪藏卡片的封面与文案高度由形态决定，只允许左右调整宽度，不能上下拖拽把内容裁掉 */
+.card-node-default[data-resize-axis="x"] .react-flow__resize-control.line.top,
+.card-node-default[data-resize-axis="x"] .react-flow__resize-control.line.bottom,
+.card-node-default[data-resize-axis="x"] .react-flow__resize-control.handle {
+  display: none;
+}
+
 .canvas-card-resize-edge.react-flow__resize-control.line:is(.left, .right) {
   top: 8px;
   bottom: 8px;
@@ -209,7 +216,10 @@ html, body, #root {
   height: 8px;
 }
 
-.card-body-text { cursor: text; }
+.card-body-text {
+  cursor: text;
+  font-family: var(--content-font-family);
+}
 .card-node-connection-target .card-body-text { cursor: crosshair; }
 
 /* 卡片操作按钮 — hover/active 用 color-mix 透明叠加，亮暗模式自适应 */
@@ -230,6 +240,35 @@ html, body, #root {
 }
 .action-icon-btn:active {
   background: color-mix(in srgb, var(--fg-primary) 12%, transparent);
+}
+
+/* 网页/视频卡的操作栏浮在封面图上：按钮加半透明底，避免图标被图片吃掉 */
+.card-floating-actions .action-icon-btn {
+  background: color-mix(in srgb, var(--surface-panel) 82%, transparent);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.16);
+}
+.card-floating-actions .action-icon-btn:hover {
+  background: var(--surface-panel);
+  color: var(--fg-primary);
+}
+
+/* 右侧面板拖拽热区：以边框为中心向外扩 8px，悬停时显示指示线 */
+.right-panel-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background 0.15s;
+}
+.right-panel-resize-handle:hover::after,
+.right-panel-resize-handle:active::after {
+  background: color-mix(in srgb, var(--brand) 55%, transparent);
 }
 
 .workspace-chrome-piece,
@@ -384,6 +423,11 @@ html, body, #root {
   background: var(--surface-card);
   color: var(--fg-primary);
   box-shadow: var(--shadow-lg);
+}
+
+/* 下拉选择器也可能从设置对话框内部打开，弹层需要盖过遮罩与对话框。 */
+[data-radix-select-content] {
+  z-index: calc(var(--z-modal) + 10);
 }
 
 .ui-floating-content,
@@ -579,14 +623,14 @@ html, body, #root {
   overflow: auto;
   padding: 24px 28px 28px;
   background: inherit;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: var(--content-font-size, 14px);
+  line-height: var(--content-line-height, 1.6);
 }
 
 .card-edit-dialog-body .card-editor-entry__preview,
 .card-edit-dialog-body .card-blocknote-editor {
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: var(--content-font-size, 14px);
+  line-height: var(--content-line-height, 1.6);
   letter-spacing: normal;
 }
 

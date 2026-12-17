@@ -15,6 +15,8 @@ export interface BoardMeta {
   name: string
   createdAt: number
   updatedAt: number
+  /** Lucide 图标名（如 BookOpen）；缺省沿用 Layers2 */
+  icon?: string
   /** 项目画布标记：该画布同时是一个「项目」，配套 projects/<id>.json */
   isProject?: boolean
 }
@@ -85,6 +87,16 @@ export interface CardFile {
   deletedAt?: number
   sourceUrl?: string
   flomoSlug?: string
+  contentKind?: 'article' | 'web' | 'video'
+  layout?: 'wide' | 'standard' | 'square'
+  clipId?: string
+  excerpt?: string
+  coverImage?: string
+  siteName?: string
+  favicon?: string
+  duration?: string
+  embedded?: boolean
+  autoHeight?: boolean
 }
 
 export interface TrashFile {

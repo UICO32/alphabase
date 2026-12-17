@@ -86,6 +86,7 @@ function App() {
       await stopActiveSyncEngine()
       if (!isCurrentWorkspaceRun(run)) return
 
+      usePanelStore.getState().clearRightPanelContent()
       useCardStore.setState({ cards: {}, isLoaded: false })
       useBoardStore.setState({ boards: [], activeBoardId: null, isLoaded: false, boardData: {} })
       useTrashStore.setState({ items: [] })
@@ -148,8 +149,7 @@ function App() {
 
     emit('add-card-node', { cardId, color: 'white' })
 
-    useViewStore.getState().setEditingCardId(cardId)
-    usePanelStore.getState().setRightPanelActiveTab('editor')
+    useViewStore.getState().beginCanvasEdit(cardId)
   }, [emit])
 
   const renderMainContent = () => {

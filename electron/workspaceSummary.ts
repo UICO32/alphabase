@@ -8,7 +8,7 @@ function ignoreMissing(error: NodeJS.ErrnoException): null {
   throw error
 }
 
-async function summarizeRecords(directoryPath: string) {
+async function summarizeRecords(directoryPath: string, activeFiles?: Set<string> | null) {
   const summary = { count: 0, modifiedAt: null as number | null }
   const directory = await lstat(directoryPath).catch(ignoreMissing)
   if (!directory?.isDirectory()) return summary
@@ -16,7 +16,8 @@ async function summarizeRecords(directoryPath: string) {
   const entries = await readdir(directoryPath, { withFileTypes: true }).catch(ignoreMissing)
   if (!entries) return summary
 
-  const records = entries.filter(entry => entry.isFile() && entry.name.endsWith('.json'))
+  const records = entries.filter(entry => entry.isFile() && entry.name.endsWith('.json')
+    && (!activeFiles || entry.name === '_manifest.json' || activeFiles.has(entry.name)))
   for (let offset = 0; offset < records.length; offset += STAT_BATCH_SIZE) {
     const batch = records.slice(offset, offset + STAT_BATCH_SIZE)
     const details = await Promise.all(batch.map(async ({ name }) => ({
@@ -58,28 +59,29 @@ async function readMetadata(root: string): Promise<WorkspaceCurrentSummary['meta
 }
 
 /** 可见画板数以清单为准；磁盘上的孤立画板文件不会被加载，不能计入“当前文件”。 */
-async function readManifestBoardCount(root: string): Promise<number | null> {
+async function readManifestFiles(root: string): Promise<Set<string> | null> {
   const path = join(root, 'boards', '_manifest.json')
   try {
     if (!(await lstat(path)).isFile()) return null
     const data: unknown = JSON.parse(await readFile(path, 'utf8'))
     if (!data || typeof data !== 'object' || !Array.isArray((data as { boards?: unknown }).boards)) return null
-    return (data as { boards: unknown[] }).boards.length
+    const boards = (data as { boards: Array<{ id: string }> }).boards
+    if (boards.some(board => typeof board?.id !== 'string')) return null
+    return new Set(boards.map(board => board.id + '.json'))
   } catch {
     return null
   }
 }
 
 export async function inspectWorkspaceSummary(root: string): Promise<WorkspaceCurrentSummary> {
-  const [cards, boards, metadata, manifestBoardCount] = await Promise.all([
+  const [cards, boards, metadata] = await Promise.all([
     summarizeRecords(join(root, 'cards')),
-    summarizeRecords(join(root, 'boards')),
+    readManifestFiles(root).then(files => summarizeRecords(join(root, 'boards'), files)),
     readMetadata(root),
-    readManifestBoardCount(root),
   ])
   return {
     cardCount: cards.count,
-    boardCount: manifestBoardCount ?? boards.count,
+    boardCount: boards.count,
     modifiedAt: latestTime(cards.modifiedAt, boards.modifiedAt),
     metadata,
   }

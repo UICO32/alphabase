@@ -20,6 +20,9 @@ import { MultiSelectContext } from './utils/multiSelectContext'
 import { ErrorBoundary } from '../ErrorBoundary'
 
 import { CardNode } from './CardNode'
+import { CardStackTools } from './CardStackTools'
+import { AnnotationContext } from './card/annotationContext'
+import { canStack, normalizeStacks, stackOf } from './utils/cardStack'
 import { MediaNode } from './MediaNode'
 import { FrameNode } from './FrameNode'
 import { TextAnnotationNode } from './TextAnnotationNode'
@@ -105,6 +108,7 @@ export function ReactFlowCanvas() {
   const closeKanbanEditDialog = useViewStore((s) => s.closeKanbanEditDialog)
   const gridPattern = useThemeStore((s) => s.gridPattern)
   const previewZoomThreshold = useLibraryStore(s => s.previewZoomThreshold)
+  const panOnScroll = useLibraryStore(s => s.panOnScroll)
   const boards = useBoardStore((s) => s.boards)
   const activeBoardId = useBoardStore((s) => s.activeBoardId)
   // 多选状态（>1 个选中节点）：由 ReactFlow 内部的 MultiSelectWatcher 计算
@@ -282,6 +286,7 @@ export function ReactFlowCanvas() {
     saveViewport(viewport)
   }, [applyCardInverseZoom, saveViewport, updateVisualViewport])
   useCanvasZoom({
+    panOnScroll,
     canvasRef,
     reactFlowInstance,
     onViewportChange: updateVisualViewport,
@@ -315,6 +320,7 @@ export function ReactFlowCanvas() {
     edges: edgesRef.current.map(edge => ({ ...edge })),
   }), [])
   const snapshotNow = useCallback(() => record(capture()), [record, capture])
+  const annotationActions = useMemo(() => ({ snapshotNow, setNodes }), [snapshotNow, setNodes])
   useLayoutEffect(() => clear(), [activeBoardId, clear])
   useCanvasKeyboard({ undo, redo, setNodes, setEdges, clear, capture, snapshotNow, getNodes: () => nodesRef.current })
 
@@ -353,7 +359,7 @@ export function ReactFlowCanvas() {
   const { handleDragOver, handleDrop } = useDropHandler({ reactFlowInstance, setNodes })
 
   useEvent('add-card-node', (detail) => {
-    const { cardId, color } = detail
+    const { cardId, color, anchorCardId, width = DEFAULT_CARD_WIDTH, height = DEFAULT_CARD_HEIGHT } = detail
     const instance = reactFlowInstance.current
     if (!instance) return
     snapshotNow()
@@ -361,16 +367,25 @@ export function ReactFlowCanvas() {
       x: window.innerWidth / 2,
       y: window.innerHeight / 2,
     })
-    setNodes((nds) => [
-      ...nds,
-      {
-        id: cardId,
-        type: 'card',
-        position: center,
-        data: { cardId, color, width: DEFAULT_CARD_WIDTH, height: DEFAULT_CARD_HEIGHT },
-        zIndex: 10,
-      },
-    ])
+    setNodes((nds) => {
+      const anchor = anchorCardId ? nds.find((node) => node.id === anchorCardId) : undefined
+      const anchorWidth = anchor
+        ? anchor.width ?? ((anchor.data as Record<string, unknown>).width as number | undefined) ?? DEFAULT_CARD_WIDTH
+        : 0
+      const position = anchor
+        ? { x: anchor.position.x + anchorWidth + 48, y: anchor.position.y }
+        : center
+      return [
+        ...nds,
+        {
+          id: cardId,
+          type: 'card',
+          position,
+          data: { cardId, color, width, height },
+          zIndex: 10,
+        },
+      ]
+    })
   }, [setNodes, snapshotNow])
 
   // 框选模式：鼠标拖拽创建 Frame
@@ -610,6 +625,7 @@ export function ReactFlowCanvas() {
       const target = event.target
       if (!(target instanceof Element)) return
       const targetNode = target.closest('.react-flow__node')
+      if (target.closest('.card-block-overlay')) return
       if (targetNode?.getAttribute('data-id') === pendingAutoEditCardId) return
       finishPendingAutoEditCard()
     }
@@ -729,6 +745,19 @@ export function ReactFlowCanvas() {
 
   const editingCardId = useViewStore(s => s.editingCardId)
   const canvasEditingCardId = useViewStore(s => s.canvasEditingCardId)
+  useLayoutEffect(() => {
+    if (isDraggingNode || !nodes.some(node => node.data.stack !== undefined)) return
+    const next = normalizeStacks(nodes)
+    if (next !== nodes) setNodes(normalizeStacks)
+  }, [nodes, isDraggingNode, setNodes])
+  const stackSelection = useMemo(() => {
+    if (isDraggingNode) return
+    const selected = nodes.filter(n => n.selected)
+    if (selected.length === 1 && canStack(selected[0])) return selected[0]
+    if (!selected.length && canvasEditingCardId) {
+      return nodes.find(n => canStack(n) && n.data.cardId === canvasEditingCardId)
+    }
+  }, [nodes, isDraggingNode, canvasEditingCardId])
   // 显示层级与拖动区域只影响 React Flow，不写回画板历史或触发保存。
   // React Flow 也通过 zIndex 控制层级（frame=-10, card=10），数组顺序作为额外保障。
   const sortedNodes = useMemo(() => {
@@ -740,6 +769,13 @@ export function ReactFlowCanvas() {
       } else if (node.type === 'text' && (node.width == null || node.height != null)) {
         // 旧画板可能只保存 data.width。文本高度始终由当前行数决定。
         others.push({ ...node, width: node.width ?? (Number(node.data.width) || DEFAULT_ANNOTATION_WIDTH), height: undefined })
+      } else if (node.type === 'card' && stackOf(node)) {
+        const editing = canvasEditingCardId === node.data.cardId
+        others.push({
+          ...node, width: undefined, height: undefined,
+          zIndex: editing || node.dragging ? 1000 : 15 - stackOf(node)!.index,
+          dragHandle: editing ? '.card-drag-handle' : undefined,
+        })
       } else if (node.type === 'card' && node.data.cardId === editingCardId) {
         others.push({
           ...node, zIndex: 1000,
@@ -841,6 +877,7 @@ export function ReactFlowCanvas() {
           onContextMenu={(e) => e.preventDefault()}
         >
 	      <MultiSelectContext.Provider value={isMultiSelected}>
+        <AnnotationContext.Provider value={annotationActions}>
         <ReactFlow
           nodes={sortedNodes}
           edges={visibleEdges}
@@ -876,7 +913,8 @@ export function ReactFlowCanvas() {
         onMove={onMove}
         onMoveEnd={onMoveEnd}
         elevateNodesOnSelect={false}
-        zoomOnScroll={true}
+        panOnScroll={panOnScroll}
+        zoomOnScroll={!panOnScroll}
         zoomOnPinch={true}
         zoomOnDoubleClick={false}
         minZoom={0.1}
@@ -908,9 +946,11 @@ export function ReactFlowCanvas() {
           onApplyScale={onApplyScale}
           isDraggingNode={isDraggingNode}
         />
+        {stackSelection && stackOf(stackSelection) && <CardStackTools nodes={nodes} selected={stackSelection} setNodes={setNodes} snapshot={snapshotNow} />}
         <MultiSelectWatcher onChange={handleMultiSelectChange} />
         <MultiSelectionScaler onScaleStart={snapshotNow} />
         </ReactFlow>
+        </AnnotationContext.Provider>
       </MultiSelectContext.Provider>
       <ConnectionPreview spatialIndexRef={spatialIndexRef} reactFlowInstance={reactFlowInstance} lastMousePosRef={lastMousePosRef} />
 

@@ -37,6 +37,10 @@ export function useBoardActions() {
     }
   }, [])
 
+  const updateBoardIcon = useCallback((boardId: string, icon: string | undefined) => {
+    useBoardStore.getState().updateBoard(boardId, { icon })
+  }, [])
+
   const convertBoardToProject = useCallback((boardId: string, questionTitles?: string[]) => {
     // 将现有画布升级为「主题研究」画布（C 端语言为"主题"，内部仍以 project 存储）
     const board = boards.find(b => b.id === boardId)
@@ -115,6 +119,7 @@ export function useBoardActions() {
     createBoard,
     convertBoardToProject,
     renameBoard,
+    updateBoardIcon,
     deleteBoard,
     duplicateBoard,
     switchBoard,

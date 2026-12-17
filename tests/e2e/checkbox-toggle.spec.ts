@@ -111,6 +111,18 @@ function seedWorkspace(tmpDir: string) {
       type: 'checkListItem',
       props: { checked: false, textAlignment: 'left', backgroundColor: 'default' },
       content: [{ type: 'text', text: '待办事项', styles: {} }],
+      children: [{
+        type: 'bulletListItem',
+        content: [{ type: 'text', text: '缩进事项', styles: {} }],
+      }],
+    },
+    {
+      type: 'numberedListItem',
+      content: [{ type: 'text', text: '编号事项'.repeat(14), styles: {} }],
+    },
+    {
+      type: 'paragraph',
+      content: [{ type: 'text', text: '2026.\n保留换行  与空格', styles: {} }],
     },
   ])
 
@@ -158,6 +170,33 @@ test.describe('Checkbox 单击切换', () => {
 
   test.afterEach(() => {
     cleanupTmpWorkspace(tmpDir)
+  })
+
+  test('卡片预览与编辑态的列表和换行对齐', async ({ page }) => {
+    const node = page.locator('.react-flow__node[data-id="card-check-1"]')
+    const readLayout = (className: string) => node.locator(className).evaluate(root => {
+      const origin = root.getBoundingClientRect()
+      const selectors = [
+        '[data-content-type="checkListItem"] input',
+        '[data-content-type="checkListItem"] .bn-inline-content',
+        '[data-content-type="bulletListItem"] .bn-inline-content',
+        '[data-content-type="numberedListItem"] .bn-inline-content',
+        '[data-content-type="paragraph"] .bn-inline-content',
+      ]
+      return selectors.map(selector => {
+        const element = root.querySelector(selector)!
+        const { x, y, width, height } = element.getBoundingClientRect()
+        const range = document.createRange()
+        range.selectNodeContents(element)
+        const linePositions = [...range.getClientRects()].map(rect => [rect.x - origin.x, rect.y - origin.y])
+        return { x: x - origin.x, y: y - origin.y, width, height, linePositions }
+      })
+    })
+    const preview = await readLayout('.card-preview-content')
+    await node.click()
+    await expect(node.locator('.card-editor-entry')).toHaveAttribute('data-editor-entry-phase', 'interactive')
+    const editor = await readLayout('.card-editor-entry .bn-editor')
+    expect(editor).toEqual(preview)
   })
 
   test('单击一次即切换 checked 且编辑器不退出', async ({ page }) => {

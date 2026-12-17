@@ -39,4 +39,20 @@ describe('CollapsedContent', () => {
 
     expect(screen.getByText('空卡片')).toBeTruthy()
   })
+
+  it('shows a small rounded square cover thumbnail on the left', () => {
+    render(createElement(CollapsedContent, {
+      body: '网页摘要',
+      isEmpty: false,
+      textColor: 'rgb(20, 30, 40)',
+      thumbnailUrl: 'https://example.com/cover.jpg',
+      thumbnailFallback: 'E',
+    }))
+
+    const thumbnail = screen.getByTestId('collapsed-card-thumbnail')
+    expect(thumbnail.className).toContain('h-8')
+    expect(thumbnail.className).toContain('w-8')
+    expect(thumbnail.className).toContain('rounded-md')
+    expect(thumbnail.querySelector('img')?.getAttribute('src')).toBe('https://example.com/cover.jpg')
+  })
 })

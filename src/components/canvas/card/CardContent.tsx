@@ -1,13 +1,15 @@
-import { EMPTY_CARD_PREVIEW, sanitizePreviewHTML } from '../../../converters/previewSanitizer'
-import { memo, useMemo, useState } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ExternalLink, Play } from 'lucide-react'
 import type { BlockNoteEditorHandle } from '../../editor/BlockNoteEditor'
 import { useCardStore } from '../../../stores/cardStore'
-import { useViewStore } from '../../../stores/viewStore'
 import { useLibraryStore } from '../../../stores/libraryStore'
 import { usePanelStore } from '../../../stores/panelStore'
 import { useIsDarkMode } from '../../../hooks/useIsDarkMode'
 import { CardEditorEntry } from '../../editor/CardEditorEntry'
+import { ClipCardFace } from './ClipCardFace'
+import { ClipInlineWebview } from './ClipInlineWebview'
+import { inferContentKind } from '../../../utils/clipCards'
+import { EMPTY_CARD_PREVIEW, sanitizePreviewHTML } from '../../../converters/previewSanitizer'
 
 interface CardContentProps {
   isEditing: boolean
@@ -25,6 +27,7 @@ interface CardContentProps {
   textColor: string
   onNavigateToCard?: (cardId: string) => void
   onTagClick?: (tagName: string) => void
+  onAutoHeight?: (contentHeight: number) => void
 }
 
 export const CardContent = memo(function CardContent({
@@ -43,26 +46,82 @@ export const CardContent = memo(function CardContent({
   textColor,
   onNavigateToCard,
   onTagClick,
+  onAutoHeight,
 }: CardContentProps) {
   const canScroll = isSelected || isEditing
   const isDarkMode = useIsDarkMode()
   const card = useCardStore(s => s.cards[cardId])
-  const isWebMode = card?.viewMode === 'web' && !!card?.sourceUrl
+  const contentFontFamily = useLibraryStore(s => s.contentFontFamily)
+  const contentKind = card ? inferContentKind(card) : null
+  const isClipVisual = contentKind === 'web' || contentKind === 'video'
+  const isEmbeddedWeb = contentKind === 'web' && !!card?.embedded
+  const isWebMode = !isClipVisual && card?.viewMode === 'web' && !!card?.sourceUrl
+  const textBodyRef = useRef<HTMLDivElement>(null)
+  const editingScrollTopRef = useRef(0)
+
+  useLayoutEffect(() => {
+    const body = textBodyRef.current
+    if (isEditing) {
+      editingScrollTopRef.current = body?.scrollTop ?? 0
+      return
+    }
+
+    const scrollTop = editingScrollTopRef.current
+    if (!body || !scrollTop) return
+
+    // 退出编辑后预览可能先展示上一版内容（延迟刷新），此时高度不足会夹紧
+    // scrollTop；保留目标位置，等 previewHTML/content 更新后再次恢复。
+    body.scrollTop = scrollTop
+    if (body.scrollTop >= scrollTop - 1) {
+      editingScrollTopRef.current = 0
+      return
+    }
+
+    // 退出编辑时正文可能刚保存，预览可能要再提交一次才有足够的滚动高度。
+    const frame = requestAnimationFrame(() => {
+      body.scrollTop = scrollTop
+      if (body.scrollTop >= scrollTop - 1) editingScrollTopRef.current = 0
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [isEditing, isWebMode, content, previewHTML])
+
+  useLayoutEffect(() => {
+    if (!onAutoHeight || isEditing) return
+    const body = textBodyRef.current
+    if (!body) return
+    onAutoHeight(body.scrollHeight)
+  }, [onAutoHeight, isEditing, content, previewHTML, contentFontFamily])
+
+  const captureEditingScroll = (event: React.SyntheticEvent<HTMLDivElement>) => {
+    editingScrollTopRef.current = event.currentTarget.scrollTop
+  }
 
   return (
     <div
-      className="card-body min-h-0 flex-1 pb-4"
+      className={`card-body min-h-0 flex-1 pb-4${canScroll ? ' nowheel' : ''}`}
       style={{
         color: textColor,
         cursor: isEditing ? 'text' : undefined,
         overflow: isEditing ? 'visible' : 'hidden',
+        paddingBottom: isClipVisual ? 0 : undefined,
       }}
       onWheelCapture={canScroll ? (e) => e.stopPropagation() : undefined}
     >
-      {!isEditing && isWebMode && card?.sourceUrl ? (
+      {!isEditing && isEmbeddedWeb ? (
+        <ClipInlineWebview cardId={cardId} />
+      ) : !isEditing && isClipVisual ? (
+        <ClipCardFace cardId={cardId} kind={contentKind} />
+      ) : !isEditing && isWebMode && card?.sourceUrl ? (
         <CardWebPreview cardId={cardId} sourceUrl={card.sourceUrl} />
       ) : (
-        <div className="card-body-text h-full overflow-y-auto px-4" style={{ fontSize: 'var(--content-font-size, 14px)', lineHeight: 'var(--content-line-height, 1.6)' }}>
+        <div
+          ref={textBodyRef}
+          className="card-body-text h-full overflow-y-auto px-4"
+          style={{ fontSize: 'var(--content-font-size, 14px)', lineHeight: 'var(--content-line-height, 1.6)' }}
+          onScroll={isEditing ? captureEditingScroll : undefined}
+          onWheel={!isEditing ? () => { editingScrollTopRef.current = 0 } : undefined}
+          onBlurCapture={isEditing ? captureEditingScroll : undefined}
+        >
           {isEditing ? (
             <CardEditorEntry
               entryKey={cardId}
@@ -101,9 +160,8 @@ const CardPreview = memo(function CardPreview({ cardId, previewHTML }: Pick<Card
         if (anchor && (anchor.href.startsWith('http://') || anchor.href.startsWith('https://'))) {
           e.preventDefault()
           e.stopPropagation()
-          const viewState = useViewStore.getState()
-          if (!viewState.editingCardId) viewState.setEditingCardId(cardId)
           useLibraryStore.getState().setWebviewUrl(anchor.href, cardId)
+          usePanelStore.getState().openRightPanelPreview({ cardId, kind: 'web' })
         }
       }}
     />
@@ -122,9 +180,7 @@ function CardWebPreview({ cardId, sourceUrl }: { cardId: string; sourceUrl: stri
 
   const openInRightPanel = () => {
     useLibraryStore.getState().setWebviewUrl(sourceUrl, cardId)
-    useViewStore.getState().setEditingCardId(cardId)
-    usePanelStore.getState().setRightPanelActiveTab('editor')
-    usePanelStore.getState().setRightPanelCollapsed(false)
+    usePanelStore.getState().openRightPanelPreview({ cardId, kind: 'web' })
   }
 
   return (

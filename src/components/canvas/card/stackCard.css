@@ -1,0 +1,57 @@
+.stack-card > .card-node-default {
+  transform-origin: top left;
+  transition: transform 120ms ease, opacity 120ms ease, box-shadow 80ms ease;
+}
+
+.stack-card[data-stack-index='1'] > .card-node-default {
+  transform: scale(0.9);
+}
+
+.stack-card[data-stack-index='2'] > .card-node-default {
+  transform: scale(0.84);
+}
+
+.stack-card[data-stack-active='true'] > .card-node-default {
+  transform: scale(1);
+}
+
+.stack-card[data-stack-muted='true'] > .card-node-default {
+  opacity: 0.23;
+}
+
+.react-flow__node:has(> .stack-card[data-stack-active='true']) {
+  z-index: 1001 !important;
+}
+
+.stack-card[data-stack-auto-height='true'] > .card-node-default {
+  min-height: 80px;
+  max-height: 360px;
+}
+
+.stack-card[data-stack-auto-width='true'],
+.stack-card[data-stack-auto-width='true'] > .card-node-default {
+  min-width: 152px;
+  max-width: 312px;
+}
+
+.stack-card[data-stack-auto-width='true'] .card-drag-handle {
+  contain: inline-size;
+}
+
+.stack-card[data-stack-auto-height='true'] .card-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+.stack-card[data-stack-auto-height='true'] .card-body-text {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+}
+
+/* Keep the front card's natural height stable under the low-zoom summary. */
+.stack-card[data-stack-auto-height='true'] .card-body:has(+ .zoom-preview) .card-preview-content {
+  display: block;
+  visibility: hidden;
+}

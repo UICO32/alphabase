@@ -7,6 +7,7 @@ import { useWorkspaceLifecycle } from './useWorkspaceLifecycle'
 import { useBoardStore } from '../stores/boardStore'
 import { setActiveSyncEngine } from '../sync/syncEngineRef'
 import { getBoardHydrationSeq } from '../sync/boardHydration'
+import type { BoardSnapshot } from '../utils/workspace/types'
 
 const BOARD_A = 'board-a'
 const BOARD_B = 'board-b'
@@ -69,6 +70,39 @@ function renderLifecycle(nodes: Node[], edges: Edge[] = []) {
 }
 
 describe('useWorkspaceLifecycle 切板落盘', () => {
+  it('恢复画板 v2 中的堆叠顺序、显示坐标和原尺寸', () => {
+    const stacked = [card('a', 12), card('second', 100)].map((node, index) => ({
+      ...node,
+      position: { ...node.position, y: 30 - index * 10 },
+      data: { ...node.data, width: 400, height: 480, stack: { id: 'stack-a', index } },
+      measured: { width: 240, height: 250 },
+    }))
+    const reusedCard = { ...card('reused-node', 300), type: 'card', data: { cardId: 'a' } }
+    useBoardStore.getState().saveBoardData(BOARD_B, { nodes: [reusedCard], edges: [] })
+    const { nodesRef, setNodes } = renderLifecycle(stacked)
+
+    act(() => {
+      useBoardStore.getState().setActiveBoard(BOARD_B)
+    })
+
+    const [boardId, snapshot] = engine.scheduleWriteBoard.mock.calls[0]
+    expect(boardId).toBe(BOARD_A)
+    expect(snapshot.version).toBe(2)
+    const reopened: BoardSnapshot = JSON.parse(JSON.stringify(snapshot))
+    expect(reopened.nodes).toEqual(stacked.map(({ id, type, position, data }) => ({ id, type, position, data })))
+
+    nodesRef.current = setNodes.mock.lastCall?.[0]()
+    expect(nodesRef.current).toMatchObject([reusedCard])
+    expect(nodesRef.current[0].data).not.toHaveProperty('stack')
+
+    useBoardStore.getState().saveBoardData(BOARD_A, { nodes: reopened.nodes, edges: reopened.edges })
+    act(() => {
+      useBoardStore.getState().setActiveBoard(BOARD_A)
+    })
+
+    expect(setNodes.mock.lastCall?.[0]()).toMatchObject(reopened.nodes)
+  })
+
   it('切换画板时先保存旧画板的当前节点位置', () => {
     // 模拟用户拖动后 React Flow 里的最新位置（与 store 中的旧位置不同）。
     const { nodesRef } = renderLifecycle([card('a', 120)])

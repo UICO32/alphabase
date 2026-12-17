@@ -37,7 +37,7 @@ test('备份设置直接比对文件，双击和返回都不会执行修复或�
     const currentRow = dialog.getByRole('button', { name: /当前磁盘文件/ })
     await expect(currentRow.getByText('+1', { exact: true })).toBeVisible()
     await expect(currentRow.getByText('−1', { exact: true })).toBeVisible()
-    for (const [row, confirm] of [['修复工作区', '确认修复工作区'], ['最近备份', '确认恢复备份']]) {
+    for (const [row, confirm] of [['当前磁盘文件', '确认修复工作区'], ['最近备份', '确认恢复备份']]) {
       await dialog.getByRole('button', { name: new RegExp(row) }).click()
       await expect(page.getByRole('button', { name: confirm })).toBeVisible()
       await expect(page.getByRole('button', { name: '返回' })).toBeFocused()
@@ -76,6 +76,9 @@ test('工作区坏卡阻止加载，客户端确认修复后重新显示原文',
     await page.goto('/')
     const repairDialog = page.getByRole('dialog', { name: '修复工作区' })
     await expect(repairDialog).toBeVisible({ timeout: 20000 })
+    await expect(repairDialog.getByRole('button', { name: '选择工作区' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '工作区加载失败' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '重试' })).toHaveCount(0)
     expect(await readFile(file, 'utf8')).toBe('{broken')
     await page.evaluate(() => {
       const noop = async () => []

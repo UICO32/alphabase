@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   access,
   copyFile,
@@ -145,11 +146,15 @@ async function listSafeFiles(root: string, directory: string): Promise<string[]>
   return files.sort()
 }
 
+// 仅在已经复制完所有文件、校验副本时发现内容损坏，才允许转存为隔离原件。
+class DamagedContentError extends Error {}
+
 async function parseJSONFile(path: string, label: string): Promise<unknown> {
   try {
     return JSON.parse(await readFile(path, 'utf8')) as unknown
   } catch (error) {
-    const wrapped = new Error(`Invalid ${label}: ${errorMessage(error)}`)
+    const Failure = error instanceof SyntaxError ? DamagedContentError : Error
+    const wrapped = new Failure(`Invalid ${label}: ${errorMessage(error)}`)
     Object.defineProperty(wrapped, 'cause', { value: error })
     throw wrapped
   }
@@ -207,11 +212,11 @@ export async function validateBackupFolder(root: string): Promise<BackupSummary>
       const id = (item as { id: string }).id
       assertSafeFilename(`${id}.json`, 'boards')
       if (!boardFileNames.has(`${id}.json`)) {
-        throw new Error(`Board manifest references missing file: ${id}.json`)
+        throw new DamagedContentError(`Board manifest references missing file: ${id}.json`)
       }
     }
   } else if (boardFiles.length > 0) {
-    throw new Error('Missing boards/_manifest.json')
+    throw new DamagedContentError('Missing boards/_manifest.json')
   }
 
   const metadataPath = join(rootPath, METADATA_FILENAME)
@@ -355,6 +360,12 @@ export async function createAutomaticBackup(
       await renameForReplacement(stage, path)
       published = { ...summary, path, timestamp: String(timestamp) }
     } catch (error) {
+      if (preservePath && error instanceof DamagedContentError) {
+        // 只有整库恢复传入已经校验的来源。原件不参与轮换，也不能作为有效备份导入。
+        const originals = join(workspacePath, '.repair-originals-' + randomUUID())
+        await renameForReplacement(stage, originals)
+        return { success: true, path: originals }
+      }
       await rm(stage, { recursive: true, force: true }).catch(() => undefined)
       throw error
     }

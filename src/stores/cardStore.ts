@@ -1,11 +1,12 @@
 import { create } from 'zustand'
 import { useCallback } from 'react'
 import { renderBlocksToHTML } from '../converters/renderBlocks'
+import { sanitizePreviewHTML } from '../converters/previewSanitizer'
 import { flushActiveSyncEngine } from '../sync/syncEngineRef'
 import { useEditorHistoryStore } from './editorHistoryStore'
 import { useViewStore } from './viewStore'
 import { embeddingStore } from './embeddingStore'
-import type { CardColor } from '../types/card'
+import type { CardColor, CardContentKind, CardLayout } from '../types/card'
 
 /**
  * 模块级 HTML 渲染缓存。
@@ -50,6 +51,15 @@ function rememberCardPreview(cardId: string, html: string) {
 
 function forgetCardPreview(cardId: string) {
   lastPreviewByCard.delete(cardId)
+  pendingPreviewRefreshes.delete(cardId)
+}
+
+// 块重排或标题层级变化后，退出编辑的第一帧就需要显示新布局。
+export function prepareLayoutPreview(content: string) {
+  if (previewHTMLCache.has(content)) return
+  const html = renderBlocksToHTML(content)
+  sanitizePreviewHTML(html)
+  cachePreviewHTML(content, html)
 }
 
 function cachePreviewHTML(content: string, html: string) {
@@ -62,6 +72,23 @@ function cachePreviewHTML(content: string, html: string) {
 
 /** 预览生成任务的运行代号：新的调度会作废旧循环，避免重复计算同一批卡片。 */
 let previewGenerationToken = 0
+
+/** 退出编辑后待生成预览的卡片；记录发起时的正文版本与代号，用于丢弃过期结果。 */
+const pendingPreviewRefreshes = new Map<string, { token: number; content: string }>()
+let previewRefreshToken = 0
+
+function isCardEditing(cardId: string) {
+  const view = useViewStore.getState()
+  return view.editingCardId === cardId || view.canvasEditingCardId === cardId
+}
+
+function schedulePreviewRefresh(callback: () => void) {
+  if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+    window.requestIdleCallback(() => callback(), { timeout: 1000 })
+    return
+  }
+  setTimeout(callback, 16)
+}
 
 function scheduleIdle(callback: () => void) {
   if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
@@ -104,6 +131,18 @@ export interface GlobalCard {
   sourceUrl?: string
   viewMode?: 'editor' | 'web'
   variant?: string
+  contentKind?: CardContentKind
+  layout?: CardLayout
+  clipId?: string
+  excerpt?: string
+  coverImage?: string
+  siteName?: string
+  favicon?: string
+  duration?: string
+  /** 网页卡在画布内直接渲染完整网页（常驻 webview） */
+  embedded?: boolean
+  /** 转文章后按内容自动撑高，用户手动调整尺寸后关闭 */
+  autoHeight?: boolean
 }
 
 interface CardStore {
@@ -121,6 +160,7 @@ interface CardStore {
   getPreviewHTML: (cardId: string) => string | undefined
   ensurePreviewHTMLBatch: (cardIds: string[]) => void
   schedulePreviewHTMLGeneration: () => void
+  schedulePreviewHTMLRefresh: (cardId: string) => void
 }
 
 export const useCardStore = create<CardStore>()(
@@ -238,6 +278,13 @@ export const useCardStore = create<CardStore>()(
         const last = lastPreviewByCard.get(cardId)
         if (last !== undefined) return last
       }
+      // 3.5) 退出编辑后的后台刷新尚未完成：正文未再变化时先显示上一次预览，
+      // 不在渲染期同步重算；内容已变化（如撤销）则落回正常计算，避免显示旧内容。
+      const pendingRefresh = pendingPreviewRefreshes.get(cardId)
+      if (pendingRefresh && pendingRefresh.content === card.content) {
+        const last = lastPreviewByCard.get(cardId)
+        if (last !== undefined) return last
+      }
       // 4) 未命中：计算一次并写回缓存（带容量上限的近似 LRU）
       const html = renderBlocksToHTML(card.content)
       cachePreviewHTML(card.content, html)
@@ -255,6 +302,8 @@ export const useCardStore = create<CardStore>()(
         // 否则退出编辑后的补刷会被「已有 previewHTML」挡掉。
         if (id === editingCardId) continue
         const card = state.cards[id]
+        // 待后台刷新的卡片同理：getPreviewHTML 可能返回上一版预览，不能固化。
+        if (card && pendingPreviewRefreshes.get(id)?.content === card.content) continue
         if (card && !card.previewHTML && card.content) {
           // 复用 getPreviewHTML 的缓存路径，避免此处独立计算
           const html = get().getPreviewHTML(id)
@@ -300,6 +349,42 @@ export const useCardStore = create<CardStore>()(
         }
       }
       scheduleIdle(generateNext)
+    },
+
+    // 退出编辑后延迟生成预览。正文照常提前落盘，这里只更新内存预览缓存；
+    // 结果提交前再次核对正文版本与编辑状态，快速重进或撤销时丢弃过期结果。
+    schedulePreviewHTMLRefresh: (cardId) => {
+      const card = get().cards[cardId]
+      if (!card || card.deletedAt != null || !card.content) return
+      const content = card.content
+      const token = ++previewRefreshToken
+      pendingPreviewRefreshes.set(cardId, { token, content })
+      schedulePreviewRefresh(() => {
+        if (pendingPreviewRefreshes.get(cardId)?.token !== token) return
+        const latest = get().cards[cardId]
+        if (!latest || latest.deletedAt != null || latest.content !== content || latest.previewHTML) {
+          if (pendingPreviewRefreshes.get(cardId)?.token === token) pendingPreviewRefreshes.delete(cardId)
+          return
+        }
+        if (isCardEditing(cardId)) {
+          pendingPreviewRefreshes.delete(cardId)
+          return
+        }
+        const html = previewHTMLCache.get(content) ?? renderBlocksToHTML(content)
+        // 先预热消毒缓存，避免预览挂载时在主线程同步消毒。
+        sanitizePreviewHTML(html)
+        if (pendingPreviewRefreshes.get(cardId)?.token !== token) return
+        set((state) => {
+          const current = state.cards[cardId]
+          if (!current || current.deletedAt != null || current.content !== content || current.previewHTML) {
+            return state
+          }
+          if (isCardEditing(cardId)) return state
+          return { cards: { ...state.cards, [cardId]: { ...current, previewHTML: html } } }
+        })
+        rememberCardPreview(cardId, html)
+        if (pendingPreviewRefreshes.get(cardId)?.token === token) pendingPreviewRefreshes.delete(cardId)
+      })
     },
   }),
 )

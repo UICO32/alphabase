@@ -99,7 +99,7 @@ export function ExportSettings() {
     }
   }, [workspacePath])
 
-  const checkWorkspace = useCallback(async (signal?: AbortSignal) => {
+  const checkWorkspace = useCallback(async () => {
     const api = getBackupCapabilities()
     if (!workspacePath || !api.ok || !api.value.repair) {
       await loadRecentBackups()
@@ -111,7 +111,6 @@ export function ExportSettings() {
         api.value.listRecent(workspacePath),
         api.value.inspectCurrent?.(workspacePath).catch(() => null) ?? null,
       ])
-      if (signal?.aborted) return
       const latestBackup = backups[0] ?? null
       const actualCards = current?.cardCount ?? await countFiles(`${workspacePath}/cards`)
       const actualBoards = current?.boardCount ?? await countFiles(`${workspacePath}/boards`)
@@ -124,17 +123,16 @@ export function ExportSettings() {
         expectedBoards: current?.metadata?.boardCount ?? latestBackup?.boardCount ?? actualBoards,
       })
     } catch (error) {
-      if (!signal?.aborted) toast.error(`无法检查工作区。\n${String(error)}`)
+      toast.error(`无法检查工作区。\n${String(error)}`)
     } finally {
-      if (!signal?.aborted) setChecking(false)
+      setChecking(false)
     }
   }, [loadRecentBackups, workspacePath])
 
   useEffect(() => {
-    const controller = new AbortController()
-    void checkWorkspace(controller.signal)
-    return () => controller.abort()
-  }, [checkWorkspace])
+    // 进入设置只加载最近备份；修复比对与弹窗必须由用户主动点击触发。
+    void loadRecentBackups()
+  }, [loadRecentBackups])
 
   const run = async (action: string, operation: () => Promise<void>) => {
     if (busyAction) return
@@ -277,8 +275,12 @@ export function ExportSettings() {
     if (busyAction || !comparison) return
     const snapshot = comparison.latestBackup
     setComparison(null)
-    if (!workspacePath || choice === 'cancel' || choice === 'continue') return
+    if (!workspacePath || choice === 'cancel') return
     void run(choice, () => withBackupAPI(async api => {
+      if (choice === 'continue') {
+        await prepareWorkspaceForRestore()
+        return reloadWorkspaceAfterRestore(true)
+      }
       if (choice === 'backup') {
         if (!snapshot) throw new Error('备份不可用，请重新检查')
         return restoreAndReload(() => api.restoreRecent(workspacePath, snapshot.timestamp))

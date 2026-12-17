@@ -54,6 +54,7 @@ declare global {
   }
   interface Window {
     electronAPI: {
+      readonly isMac: boolean
       fs: {
         readFile: (path: string) => Promise<Uint8Array>
         writeFile: (path: string, data: string) => Promise<void>
@@ -101,6 +102,7 @@ declare global {
       }
       clipper: {
         clip: (url: string, workspacePath?: string) => Promise<{ title: string; html: string; markdown: string; sourceUrl: string; sourceName: string; favicon?: string; images: Array<{ originalUrl: string; localFilename: string; originalSize: number; compressedSize: number }> }>
+        meta: (url: string, workspacePath?: string) => Promise<{ title: string; excerpt: string; coverImage?: string; siteName: string; favicon?: string; contentKind: 'web' | 'video'; duration?: string }>
       }
       flomo: {
         login: (email: string, password: string) => Promise<{ accessToken: string }>

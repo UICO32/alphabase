@@ -120,6 +120,21 @@ describe('backup service', () => {
     expect(second.path).toBe(join(downloads, 'Abase Backups', '1700000000002-1'))
   })
 
+  it('preserves broken originals outside rotation before restoring a validated snapshot', async () => {
+    const root = await temporaryRoot()
+    const workspace = await createWorkspace(root)
+    const snapshot = await createAutomaticBackup(workspace)
+    const card = join(workspace, 'cards', 'card-1.json')
+    await writeFile(card, '{broken')
+    expect((await createAutomaticBackup(workspace)).success).toBe(false)
+    const restored = await restoreBackup(workspace, snapshot.path!)
+    expect(restored.success).toBe(true)
+    expect(restored.safetyBackupPath).toContain('.repair-originals-')
+    expect(await readFile(join(restored.safetyBackupPath!, 'cards', 'card-1.json'), 'utf8')).toBe('{broken')
+    expect(JSON.parse(await readFile(card, 'utf8')).id).toBe('card-1')
+    await expect(validateBackupFolder(restored.safetyBackupPath!)).rejects.toThrow('Invalid card JSON')
+  })
+
   it('creates a safety backup before replacing every workspace data area', async () => {
     const root = await temporaryRoot()
     const workspace = await createWorkspace(root)

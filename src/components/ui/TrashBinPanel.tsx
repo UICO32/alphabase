@@ -146,14 +146,14 @@ export function TrashBinPanel({ onClose }: TrashBinPanelProps) {
               {deletedBoards.map((item) => (
                 <div
                   key={`board-${item.cardId}`}
-                  className="hepta-list-item flex items-center justify-between p-3 rounded-lg bg-surface-card border border-line-default"
+                  className="hepta-list-item flex flex-wrap items-center gap-3 p-3 rounded-lg bg-surface-card border border-line-default"
                 >
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-lg flex items-center justify-center bg-surface-panel">
+                  <div className="flex min-w-0 flex-1 basis-48 items-center gap-3">
+                    <div className="w-8 h-8 shrink-0 rounded-lg flex items-center justify-center bg-surface-panel">
                       <Layers size={14} className="text-fg-secondary" />
                     </div>
-                    <div>
-                      <div className="text-sm font-medium text-fg-primary">
+                    <div className="min-w-0">
+                      <div className="line-clamp-2 wrap-anywhere text-sm font-medium text-fg-primary" title={item.title}>
                         {item.title || '未命名画板'}
                       </div>
                       <div className="text-xs text-fg-secondary">
@@ -161,7 +161,7 @@ export function TrashBinPanel({ onClose }: TrashBinPanelProps) {
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="ml-auto flex shrink-0 items-center gap-2">
                     <button
                       onClick={() => handleRestoreBoard(item)}
                       className="btn-base flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm bg-surface-panel text-fg-primary"
@@ -182,16 +182,16 @@ export function TrashBinPanel({ onClose }: TrashBinPanelProps) {
               {deletedCards.map((card) => (
                 <div
                   key={card.id}
-                  className="hepta-list-item flex items-center justify-between p-3 rounded-lg bg-surface-card border border-line-default"
+                  className="hepta-list-item flex flex-wrap items-center gap-3 p-3 rounded-lg bg-surface-card border border-line-default"
                 >
-                  <div className="flex items-center gap-3">
+                  <div className="flex min-w-0 flex-1 basis-48 items-center gap-3">
                     <div
-                      className="w-8 h-8 rounded-lg flex items-center justify-center bg-surface-panel"
+                      className="w-8 h-8 shrink-0 rounded-lg flex items-center justify-center bg-surface-panel"
                     >
                       <Trash2 size={14} className="text-fg-secondary" />
                     </div>
-                    <div>
-                      <div className="text-sm font-medium text-fg-primary">
+                    <div className="min-w-0">
+                      <div className="line-clamp-2 wrap-anywhere text-sm font-medium text-fg-primary" title={card.title}>
                         {card.title || '无标题'}
                       </div>
                       <div className="text-xs text-fg-secondary">
@@ -199,7 +199,7 @@ export function TrashBinPanel({ onClose }: TrashBinPanelProps) {
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="ml-auto flex shrink-0 items-center gap-2">
                     <button
                       onClick={() => handleRestore(card.id)}
                       className="btn-base flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm bg-surface-panel text-fg-primary"

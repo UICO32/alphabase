@@ -32,7 +32,12 @@ interface LibraryStore {
 
   previewZoomThreshold: number
   setPreviewZoomThreshold: (threshold: number) => void
-
+  panOnScroll: boolean
+  setPanOnScroll: (enabled: boolean) => void
+  readerFontSize: number
+  setReaderFontSize: (size: number) => void
+  readerLineHeight: number
+  setReaderLineHeight: (lineHeight: number) => void
   /** 正文内容字体 ID，取值见 src/theme/contentFonts.ts 的 CONTENT_FONT_OPTIONS */
   contentFontFamily: string
   setContentFontFamily: (id: string) => void
@@ -53,6 +58,16 @@ export const useLibraryStore = create<LibraryStore>()(
     zoom: 1,
     isZoomPreviewVisible: false,
     previewZoomThreshold: 0.55,
+    panOnScroll: false,
+    setPanOnScroll: (panOnScroll) => set({ panOnScroll }),
+    readerFontSize: 15,
+    setReaderFontSize: (readerFontSize) => set({
+      readerFontSize: Math.min(20, Math.max(13, readerFontSize)),
+    }),
+    readerLineHeight: 1.7,
+    setReaderLineHeight: (readerLineHeight) => set({
+      readerLineHeight: Math.min(2.2, Math.max(1.4, readerLineHeight)),
+    }),
     contentFontFamily: 'system',
     setContentFontFamily: (id) => {
       const next = normalizeContentFontId(id)
@@ -102,6 +117,9 @@ export const useLibraryStore = create<LibraryStore>()(
     name: 'hepta-library-ui-prefs',
     partialize: (state) => ({
       previewZoomThreshold: state.previewZoomThreshold,
+      panOnScroll: state.panOnScroll,
+      readerFontSize: state.readerFontSize,
+      readerLineHeight: state.readerLineHeight,
       contentFontFamily: state.contentFontFamily,
     }),
   }),

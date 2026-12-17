@@ -42,7 +42,7 @@ export function useWorkspaceLayout(): WorkspaceLayoutController {
   const mode = getWorkspaceLayoutMode(viewportWidth)
   const leftPanelCollapsed = usePanelStore(s => s.leftPanelCollapsed)
   const rightPanelCollapsed = usePanelStore(s => s.rightPanelCollapsed)
-  const rightPanelActiveTab = usePanelStore(s => s.rightPanelActiveTab)
+  const rightPanelOpenRequest = usePanelStore(s => s.rightPanelOpenRequest)
   const setLeftPanelCollapsed = usePanelStore(s => s.setLeftPanelCollapsed)
   const setRightPanelCollapsed = usePanelStore(s => s.setRightPanelCollapsed)
 
@@ -57,7 +57,7 @@ export function useWorkspaceLayout(): WorkspaceLayoutController {
     }),
   )
   const previousMode = useRef(mode)
-  const previousRightTab = useRef(rightPanelActiveTab)
+  const previousRightOpenRequest = useRef(rightPanelOpenRequest)
 
   useEffect(() => {
     if (previousMode.current === mode) return
@@ -66,10 +66,10 @@ export function useWorkspaceLayout(): WorkspaceLayoutController {
   }, [mode])
 
   useEffect(() => {
-    if (mode === 'wide' || previousRightTab.current === rightPanelActiveTab) return
-    previousRightTab.current = rightPanelActiveTab
-    dispatch({ type: 'open', mode, side: 'right' })
-  }, [mode, rightPanelActiveTab])
+    if (previousRightOpenRequest.current === rightPanelOpenRequest) return
+    previousRightOpenRequest.current = rightPanelOpenRequest
+    if (mode !== 'wide') dispatch({ type: 'open', mode, side: 'right' })
+  }, [mode, rightPanelOpenRequest])
 
   const apply = useCallback((type: 'open' | 'close' | 'toggle', side: PanelSide) => {
     if (mode === 'wide') {

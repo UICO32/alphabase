@@ -21,6 +21,16 @@ export interface ClipResult {
   imageUrls?: string[] // internal: collected before download, deleted after
 }
 
+export interface ClipMeta {
+  title: string
+  excerpt: string
+  coverImage?: string
+  siteName: string
+  favicon?: string
+  contentKind: 'web' | 'video'
+  duration?: string
+}
+
 export interface ClipErrorBody {
   error: string
   code: 'TIMEOUT' | 'FETCH_ERROR' | 'PARSE_ERROR' | 'UNSUPPORTED_PLATFORM' | 'NO_CONTENT' | 'WECHAT_CAPTCHA'
@@ -29,4 +39,3 @@ export interface ClipErrorBody {
 
 export type Platform = 'xiaohongshu' | 'wechat' | 'generic'
   | 'twitter' | 'bilibili' | 'youtube' | 'xiaoyuzhou'
-

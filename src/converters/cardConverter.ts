@@ -17,6 +17,16 @@ export function cardFileToGlobalCard(file: CardFile): GlobalCard {
     sourceUrl: file.sourceUrl,
     tags: file.tags,
     flomoSlug: file.flomoSlug,
+    contentKind: file.contentKind,
+    layout: file.layout,
+    clipId: file.clipId,
+    excerpt: file.excerpt,
+    coverImage: file.coverImage,
+    siteName: file.siteName,
+    favicon: file.favicon,
+    duration: file.duration,
+    embedded: file.embedded,
+    autoHeight: file.autoHeight,
   }
 }
 
@@ -36,6 +46,16 @@ export function globalCardToCardFile(card: GlobalCard): CardFile {
     sourceUrl: card.sourceUrl,
     tags: card.tags,
     flomoSlug: card.flomoSlug,
+    contentKind: card.contentKind,
+    layout: card.layout,
+    clipId: card.clipId,
+    excerpt: card.excerpt,
+    coverImage: card.coverImage,
+    siteName: card.siteName,
+    favicon: card.favicon,
+    duration: card.duration,
+    embedded: card.embedded,
+    autoHeight: card.autoHeight,
   }
 }
 

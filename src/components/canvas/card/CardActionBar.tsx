@@ -1,7 +1,6 @@
 import { memo, forwardRef, useState } from 'react'
 import { ChevronDown, ArrowUpRight, PanelRight, MoreHorizontal } from 'lucide-react'
 import { useLibraryStore } from '../../../stores/libraryStore'
-import { useViewStore } from '../../../stores/viewStore'
 import { usePanelStore } from '../../../stores/panelStore'
 import { useCardStore, useCard } from '../../../stores/cardStore'
 import { useAIStore } from '../../../stores/aiStore'
@@ -10,6 +9,7 @@ import { type CardColor } from '../../../types/card'
 import { MoreActionsMenu } from './MoreActionsMenu'
 import { SummaryButton } from './SummaryButton'
 import { OutcomeMenu } from './OutcomeMenu'
+import { getVideoEmbedUrl, inferContentKind } from '../../../utils/clipCards'
 
 interface CardActionBarProps {
   cardId: string
@@ -40,17 +40,20 @@ export const CardActionBar = memo(function CardActionBar({
 }: CardActionBarProps) {
   const card = useCard(cardId)
   const sourceUrl = card?.sourceUrl
+  const contentKind = card ? inferContentKind(card) : null
+  const isClipVisual = contentKind === 'web' || contentKind === 'video'
   const webviewUrl = useLibraryStore(s => s.webviewUrl)
   const setWebviewUrl = useLibraryStore(s => s.setWebviewUrl)
   const updateCard = useCardStore(s => s.updateCard)
 
   const toggleWebView = sourceUrl ? () => {
+    const kind = contentKind ?? (card?.viewMode === 'web' ? 'web' : 'article')
     if (webviewUrl) {
       setWebviewUrl(null)
       updateCard(cardId, { viewMode: 'editor' })
     } else {
-      setWebviewUrl(sourceUrl, cardId)
-      updateCard(cardId, { viewMode: 'web' })
+      setWebviewUrl(kind === 'video' ? getVideoEmbedUrl(sourceUrl) : sourceUrl, cardId)
+      updateCard(cardId, { viewMode: 'web', contentKind: kind })
     }
   } : undefined
 
@@ -120,20 +123,23 @@ export const CardActionBar = memo(function CardActionBar({
                   icon={<PanelRight size={14} />}
                   onClick={(e) => {
                     e.stopPropagation()
-                    const viewState = useViewStore.getState()
-                    const panelState = usePanelStore.getState()
-                    if (viewState.editingCardId === cardId && !panelState.rightPanelCollapsed) {
-                      panelState.setRightPanelCollapsed(true)
+                    if (isClipVisual && sourceUrl) {
+                      setWebviewUrl(
+                        contentKind === 'video' ? getVideoEmbedUrl(sourceUrl) : sourceUrl,
+                        cardId,
+                      )
+                      usePanelStore.getState().openRightPanelPreview({ cardId, kind: 'web' })
                     } else {
-                      viewState.setEditingCardId(cardId)
-                      panelState.setRightPanelActiveTab('editor')
-                      panelState.setRightPanelCollapsed(false)
+                      setWebviewUrl(null)
+                      usePanelStore.getState().openRightPanelEditor(cardId)
                     }
                   }}
-                  title="侧边编辑"
+                  title={isClipVisual ? '在右侧面板中查看网页' : '在右侧面板中编辑'}
+                  aria-label={isClipVisual ? '在右侧面板中查看网页' : '在右侧面板中编辑'}
                 />
                 <OutcomeMenu cardId={cardId} />
                 <MoreActionsMenu
+                  cardId={cardId}
                   color={color}
                   onOpenChange={setMoreOpen}
                   onToggleWebView={toggleWebView}

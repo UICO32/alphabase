@@ -1,9 +1,9 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { installMockFs, listMockFiles, readMockFile } from './helpers/mockWorkspaceFs'
 
 const board = (id: string) => JSON.stringify({ version: 2, nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } })
 
-test('deleting a board moves it to the trash, restore brings it back, emptying removes the file', async ({ page }) => {
+async function openWorkspace(page: Page, boardName: string) {
   page.on('dialog', dialog => dialog.accept())
   await installMockFs(page, {
     files: {
@@ -11,7 +11,7 @@ test('deleting a board moves it to the trash, restore brings it back, emptying r
       'D:/flaky-ws/boards/_manifest.json': JSON.stringify({
         boards: [
           { id: 'board-1', name: '画板A', createdAt: 1, updatedAt: 1 },
-          { id: 'board-2', name: '画板B', createdAt: 2, updatedAt: 2 },
+          { id: 'board-2', name: boardName, createdAt: 2, updatedAt: 2 },
         ],
       }),
       'D:/flaky-ws/boards/board-1.json': board('board-1'),
@@ -21,8 +21,65 @@ test('deleting a board moves it to the trash, restore brings it back, emptying r
 
   await page.goto('/')
   await expect(page.locator('.react-flow')).toBeVisible({ timeout: 10000 })
+  await openBoardList(page)
+}
+
+async function openBoardList(page: Page) {
   const openPanel = page.getByRole('button', { name: '打开左侧面板' })
   if (await openPanel.isVisible()) await openPanel.click()
+}
+
+test('long unbroken board and card names keep trash actions in view', async ({ page }) => {
+  const boardName = 'BoardName'.repeat(35)
+  const cardName = 'CardName'.repeat(40)
+  await openWorkspace(page, boardName)
+  await page.getByText(boardName, { exact: true }).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '删除', exact: true }).click()
+  const cardId = await page.evaluate(title => {
+    const { cards } = window.alphabaseAPI
+    const created = cards.create({ title, content: '[]' })
+    if (!created.success || !created.data) throw new Error(created.error)
+    const deleted = cards.softDelete(created.data.id)
+    if (!deleted.success) throw new Error(deleted.error)
+    return created.data.id
+  }, cardName)
+
+  await page.getByRole('button', { name: '回收站', exact: true }).click()
+  const trash = page.getByRole('dialog', { name: '回收站' })
+  const rows = [boardName, cardName].map(name =>
+    trash.locator('.hepta-list-item').filter({ hasText: name }),
+  )
+  for (const title of [boardName, cardName]) {
+    await expect(trash.getByText(title, { exact: true })).toHaveAttribute('title', title)
+  }
+
+  // 点击会自动滚动，先在常规和窄窗口中检查操作区。
+  for (const width of [1280, 400]) {
+    await page.setViewportSize({ width, height: 720 })
+    const overflow = await trash.locator('.overflow-y-auto').evaluate(list => list.scrollWidth - list.clientWidth)
+    expect(overflow, `窗口宽 ${width}px 时的横向溢出`).toBe(0)
+    for (const row of rows) {
+      for (const name of ['恢复', '删除']) {
+        await expect(row.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 })
+      }
+    }
+  }
+  for (const row of rows) {
+    await row.getByRole('button', { name: '恢复', exact: true }).click()
+    await expect(row).toHaveCount(0)
+  }
+  await page.getByRole('button', { name: '关闭回收站' }).click()
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await openBoardList(page)
+  await expect(page.getByText(boardName, { exact: true })).toBeVisible()
+  await expect.poll(() => page.evaluate(id => {
+    const card = window.alphabaseAPI.cards.get(id).data
+    return card && !card.deletedAt ? card.title : undefined
+  }, cardId)).toBe(cardName)
+})
+
+test('deleting a board moves it to the trash, restore brings it back, emptying removes the file', async ({ page }) => {
+  await openWorkspace(page, '画板B')
 
   // 直接删画板：进回收站，快照文件保留。
   await page.getByText('画板B', { exact: true }).click({ button: 'right' })
