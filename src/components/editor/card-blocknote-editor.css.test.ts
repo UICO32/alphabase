@@ -69,3 +69,11 @@ describe('card editor entry transition', () => {
     expect(css).not.toMatch(/card-editor-entry[^}]*transition:/is)
   })
 })
+
+describe('content typography contract', () => {
+  it('编辑态与预览态共用内容字体、连字策略和标题字重', () => {
+    expect(css).toMatch(/\.card-blocknote-editor\s+\.bn-default-styles[\s\S]*?\.card-preview-native[\s\S]*?font-family:\s*var\(--content-font-family\)/is)
+    expect(css).toMatch(/\.card-preview-native[\s\S]*?\{[^}]*font-feature-settings:\s*"liga"\s*0/is)
+    expect(css).toMatch(/\.card-blocknote-editor\s+\[data-content-type=["']heading["']\][\s\S]*?font-weight:\s*600\s*!important/is)
+  })
+})

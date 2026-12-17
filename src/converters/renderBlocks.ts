@@ -7,6 +7,7 @@
 
 import { BlockNoteEditor, createInternalHTMLSerializer } from '@blocknote/core'
 import { cardSchema } from '../components/editor/blocknoteSchema'
+import { withoutEmptyCardTitle } from './richTextUtils'
 
 // ─── Native BlockNote serialization (headless editor singleton) ───
 
@@ -29,7 +30,7 @@ function renderBlocksToHTMLNative(content: string): string | null {
     const blocks = JSON.parse(content)
     if (!Array.isArray(blocks) || blocks.length === 0) return ''
     const serializer = createInternalHTMLSerializer(editor.pmSchema, editor as any)
-    return serializer.serializeBlocks(blocks as any, {})
+    return serializer.serializeBlocks(withoutEmptyCardTitle(blocks) as any, {})
   } catch (e) {
     console.warn('[renderBlocks] 原生 HTML 生成失败，回退到手写渲染器', e)
     return null
@@ -38,9 +39,9 @@ function renderBlocksToHTMLNative(content: string): string | null {
 
 // ─── Legacy hand-written HTML renderer (fallback) ───
 
-const BLOCK_STYLE = 'padding:3px 0;margin:0;line-height:1.5'
+const BLOCK_STYLE = 'padding:3px 0;margin:0;line-height:var(--content-line-height,1.6)'
 const FONT =
-  "font-family:Inter,'SF Pro Display',-apple-system,BlinkMacSystemFont,'Open Sans','Segoe UI',Roboto,Oxygen,Ubuntu,Cantarell,'Fira Sans','Droid Sans','Helvetica Neue',sans-serif"
+  "font-family:var(--content-font-family,system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans SC',sans-serif)"
 const CODE_FONT = "font-family:ui-monospace,'SF Mono',Monaco,'Cascadia Code',Consolas,monospace"
 
 const BN_TEXT_COLORS: Record<string, string> = {
@@ -122,14 +123,14 @@ function renderBlock(block: Record<string, unknown>, depth = 0): string {
     case 'heading': {
       const level = (props.level as number) || 2
       const sizes: Record<number, string> = { 1: '3em', 2: '2em', 3: '1.3em' }
-      return `<h${level} style="font-size:${sizes[level] || '1.3em'};font-weight:700;${BLOCK_STYLE};${FONT}">${renderedContent}</h${level}>${renderedChildren}`
+ return `<h${level} style="font-size:${sizes[level] || '1.3em'};font-weight:600;${BLOCK_STYLE};${FONT}">${renderedContent}</h${level}>${renderedChildren}`
     }
 
     case 'paragraph':
-      return `<p style="${cs}">${renderedContent || '<br />'}</p>${renderedChildren}`
+      return `<div class="bn-block-content" data-content-type="paragraph"><p class="bn-inline-content" style="${alignStyle}">${renderedContent}</p></div>${renderedChildren}`
 
     case 'quote':
-      return `<blockquote style="${cs};border-left:3px solid var(--line-default);padding-left:12px;margin:0;color:var(--fg-secondary);font-style:italic">${renderedContent || '<br />'}</blockquote>${renderedChildren}`
+      return `<div class="bn-block-content" data-content-type="quote"><blockquote class="bn-inline-content" style="${alignStyle}">${renderedContent}</blockquote></div>${renderedChildren}`
 
     case 'codeBlock': {
       const lang = (props.language as string) || 'text'
@@ -140,14 +141,14 @@ function renderBlock(block: Record<string, unknown>, depth = 0): string {
       const bullet = BULLET_CHARS[Math.min(depth, BULLET_CHARS.length - 1)]
       const inner = renderedContent || ''
       const nested = renderedChildren ? `<div style="margin-left:1.5em">${renderedChildren}</div>` : ''
-      return `<div style="${cs};display:flex;gap:0.5em"><span style="flex-shrink:0">${bullet}</span><div style="min-width:0;width:100%">${inner}</div></div>${nested}`
+      return `<div style="${cs};display:flex;gap:0.5em"><span style="flex-shrink:0">${bullet}</span><div class="bn-inline-content" style="min-width:0">${inner}</div></div>${nested}`
     }
 
     case 'numberedListItem': {
       const idx = (block as Record<string, unknown>)._numIndex as number || 1
       const inner = renderedContent || ''
       const nested = renderedChildren ? `<div style="margin-left:1.5em">${renderedChildren}</div>` : ''
-      return `<div style="${cs};display:flex;gap:0.5em"><span style="flex-shrink:0">${idx}.</span><div style="min-width:0;width:100%">${inner}</div></div>${nested}`
+      return `<div style="${cs};display:flex;gap:0.5em"><span style="flex-shrink:0;white-space:nowrap;overflow-wrap:normal">${idx}.</span><div class="bn-inline-content" style="min-width:0">${inner}</div></div>${nested}`
     }
 
     case 'checkListItem': {
@@ -155,11 +156,8 @@ function renderBlock(block: Record<string, unknown>, depth = 0): string {
       const inner = renderedContent || '<br />'
       const nested = renderedChildren ? `<div style="margin-left:1.5em">${renderedChildren}</div>` : ''
       const textStyle = checked ? 'text-decoration:line-through' : ''
-      const boxStyle = 'display:inline-block;width:20px;height:20px;min-width:20px;flex-shrink:0;border-radius:4px;margin-inline-end:8px;vertical-align:middle;line-height:20px;text-align:center;font-size:14px;font-weight:700'
-      const box = checked
-        ? `<span style="${boxStyle};background:var(--brand);border:2px solid var(--brand);color:var(--fg-inverse)">✓</span>`
-        : `<span style="${boxStyle};background:var(--surface-card);border:2px solid var(--line-default);color:transparent">✓</span>`
-      return `<div style="${cs};display:flex;align-items:center;width:100%">${box}<div style="min-width:0;flex:1"><span style="${textStyle}">${inner}</span></div></div>${nested}`
+      const box = `<input type="checkbox"${checked ? ' checked' : ''} tabindex="-1" style="margin:0;flex-shrink:0;accent-color:var(--brand);pointer-events:none" />`
+      return `<div style="${cs};display:flex;align-items:flex-start;gap:0.5em">${box}<div class="bn-inline-content" style="min-width:0;flex:1;${textStyle}">${inner}</div></div>${nested}`
     }
 
     case 'image': {
@@ -237,11 +235,13 @@ function renderTable(tc: Record<string, unknown>): string {
   const headerCols = (tc.headerCols as number) || 0
   const rows = (tc.rows as { cells: unknown[] }[]) || []
 
-  let html = '<div style="overflow-x:auto;margin:6px 0"><table style="border-collapse:collapse;width:100%;font-size:inherit;line-height:1.5">'
+  const widths = Array.isArray(tc.columnWidths) ? tc.columnWidths : []
+  let html = '<div class="bn-block-content" data-content-type="table"><table class="bn-inline-content">'
 
   for (let r = 0; r < rows.length; r++) {
     html += '<tr>'
     const cells = rows[r].cells || []
+    let column = 0
     for (let c = 0; c < cells.length; c++) {
       const cell = cells[c]
       let cellContent: unknown[]
@@ -271,27 +271,24 @@ function renderTable(tc: Record<string, unknown>): string {
       const align = cellProps.textAlignment as string | undefined
 
       const style = [
-        'border:1px solid var(--line-default)',
-        'padding:6px 10px',
-        'text-align:left',
-        `font-weight:${isHeader ? '600' : '400'}`,
         bg && bg !== 'default' ? `background-color:${bg}` : '',
         fg && fg !== 'default' ? `color:${fg}` : '',
         align ? `text-align:${align}` : '',
-        'font-size:inherit',
-        'line-height:1.5',
       ]
         .filter(Boolean)
         .join(';')
 
+      const cellWidths = widths.slice(column, column + colspan).map(width => Number(width) || 0)
+      column += colspan
       const attrs = [
+        cellWidths.some(width => width > 0) ? `colwidth="${cellWidths.join(',')}"` : '',
         colspan > 1 ? `colspan="${colspan}"` : '',
         rowspan > 1 ? `rowspan="${rowspan}"` : '',
       ]
         .filter(Boolean)
         .join(' ')
 
-      html += `<${tag} style="${style}" ${attrs}>${rendered || '<br />'}</${tag}>`
+      html += `<${tag} style="${style}" ${attrs}><p>${rendered}</p></${tag}>`
     }
     html += '</tr>'
   }
@@ -416,7 +413,7 @@ function renderBlocksToHTMLLegacy(content: string): string {
   try {
     const blocks = JSON.parse(content)
     if (!Array.isArray(blocks) || blocks.length === 0) return ''
-    const preprocessed = preprocessBlocks(blocks as Record<string, unknown>[])
+    const preprocessed = preprocessBlocks(withoutEmptyCardTitle(blocks) as Record<string, unknown>[])
     const inner = preprocessed.map((b) => renderBlock(b)).join('')
     return `<div style="${FONT}">${inner}</div>`
   } catch {

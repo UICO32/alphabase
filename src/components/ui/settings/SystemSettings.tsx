@@ -11,6 +11,8 @@ import { SettingGroup, SettingRow } from './SettingPrimitives'
 import { setAccentColor, getAccentColor } from '../../../theme'
 import type { GridPattern } from '../../canvas/AdaptiveBackground'
 import { useState } from 'react'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../shadcn/select'
+import { getVisibleContentFontOptions } from '../../../theme/contentFonts'
 
 const GRID_PATTERNS: { value: GridPattern; label: string }[] = [
   { value: 'cross', label: '十字' },
@@ -37,6 +39,12 @@ export function SystemSettings() {
   const setGridPattern = useThemeStore(s => s.setGridPattern)
   const previewZoomThreshold = useLibraryStore(s => s.previewZoomThreshold)
   const setPreviewZoomThreshold = useLibraryStore(s => s.setPreviewZoomThreshold)
+  const contentFontFamily = useLibraryStore(s => s.contentFontFamily)
+  const setContentFontFamily = useLibraryStore(s => s.setContentFontFamily)
+  const contentFontOptions = getVisibleContentFontOptions()
+  const activeContentFont = contentFontOptions.some(option => option.id === contentFontFamily)
+    ? contentFontFamily
+    : 'system'
   const currentWorkspace = useWorkspaceStore(s => s.currentWorkspace)
   const settings = useWorkspaceStore(s => s.settings)
   const updateSettings = useWorkspaceStore(s => s.updateSettings)
@@ -115,6 +123,18 @@ export function SystemSettings() {
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
+        </SettingRow>
+        <SettingRow label="正文字体" description="应用于卡片编辑、预览与阅读视图">
+          <Select value={activeContentFont} onValueChange={setContentFontFamily}>
+            <SelectTrigger className="w-[160px]">
+              <SelectValue placeholder="选择字体" />
+            </SelectTrigger>
+            <SelectContent>
+              {contentFontOptions.map(option => (
+                <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </SettingRow>
         <SettingRow label="缩放预览阈值" description={`画布缩放小于 ${previewZoomThreshold.toFixed(2)} 时显示卡片预览`}>
           <div className="flex w-[240px] items-center gap-3">

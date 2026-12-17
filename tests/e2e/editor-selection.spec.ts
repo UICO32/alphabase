@@ -78,6 +78,60 @@ function readSelection(page: Page): Promise<SelectionState> {
 }
 
 test.describe('card editor text selection', () => {
+  test('空标题下的正文、空行、引用和表格在预览与编辑时布局一致', async ({ page }) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'abase-card-layout-'))
+    try {
+      seedWorkspace(tmpDir)
+      const file = path.join(tmpDir, 'cards', `${CARD_ID}.json`)
+      const card = JSON.parse(fs.readFileSync(file, 'utf-8'))
+      const text = (value: string) => ({ type: 'text', text: value, styles: {} })
+      const table = (columnWidths?: number[]) => ({
+        type: 'table',
+        content: {
+          type: 'tableContent', headerRows: 1, columnWidths,
+          rows: [{ cells: [[text('列名')], [], []] }, { cells: [[], [], []] }],
+        },
+      })
+      card.content = JSON.stringify([
+        { type: 'heading', props: { level: 2 }, content: [] },
+        { type: 'paragraph', content: [{ ...text('正文'), styles: { bold: true } }] },
+        { type: 'paragraph', content: [] },
+        { type: 'paragraph', content: [] },
+        { type: 'quote', content: [text('引用第一行\n第二行')] },
+        { type: 'quote', content: [] },
+        table(), table([90, 130, 110]),
+        { type: 'paragraph', content: [text('末行')] },
+      ])
+      fs.writeFileSync(file, JSON.stringify(card))
+      await installTestWorkspaceFs(page, tmpDir)
+      await page.goto('/')
+      const body = page.locator('.card-body-text')
+      const preview = body.locator('.card-preview-native')
+      const editor = body.locator('.ProseMirror')
+      const layout = (root: Locator) => root.evaluate(element => {
+        const origin = element.getBoundingClientRect()
+        return Array.from(element.querySelectorAll('.bn-block-content, strong, blockquote, table, th, td, p'), node => {
+          const rect = node.getBoundingClientRect()
+          const style = getComputedStyle(node)
+          return [node.tagName, rect.x - origin.x, rect.y - origin.y, rect.width, rect.height, style.lineHeight, style.fontWeight]
+        })
+      })
+      await expect(preview.locator('strong')).toHaveCSS('font-weight', '600')
+      await expect(preview.locator('table')).toHaveCount(2)
+      await expect(preview.locator('[data-content-type="heading"]')).toHaveCount(0)
+      const tableBox = await preview.locator('table').last().boundingBox()
+      const nextLine = await preview.getByText('末行', { exact: true }).boundingBox()
+      expect(nextLine!.y - (tableBox!.y + tableBox!.height)).toBeCloseTo(22)
+      const before = await layout(preview)
+      await preview.locator('strong').click()
+      await expect(editor).toBeFocused()
+      await expect(editor.locator('[data-content-type="heading"]')).toHaveCount(0)
+      await expect.poll(() => layout(editor)).toEqual(before)
+    } finally {
+      await page.close()
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
   test('窄卡片头部无重叠，边缘热区稳定，正文显示文本光标，色块可直接选择', async ({ page }) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'abase-card-chrome-'))
     seedWorkspace(tmpDir, 200)

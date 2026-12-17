@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { applyContentFont, normalizeContentFontId } from '../theme/contentFonts'
 
 export type SortBy = 'updatedAt' | 'createdAt' | 'title' | 'related'
 export type StandardSortBy = Exclude<SortBy, 'related'>
@@ -32,6 +33,9 @@ interface LibraryStore {
   previewZoomThreshold: number
   setPreviewZoomThreshold: (threshold: number) => void
 
+  /** 正文内容字体 ID，取值见 src/theme/contentFonts.ts 的 CONTENT_FONT_OPTIONS */
+  contentFontFamily: string
+  setContentFontFamily: (id: string) => void
 
   transform: [number, number, number]
   setTransform: (transform: [number, number, number]) => void
@@ -49,6 +53,12 @@ export const useLibraryStore = create<LibraryStore>()(
     zoom: 1,
     isZoomPreviewVisible: false,
     previewZoomThreshold: 0.55,
+    contentFontFamily: 'system',
+    setContentFontFamily: (id) => {
+      const next = normalizeContentFontId(id)
+      set({ contentFontFamily: next })
+      applyContentFont(next)
+    },
     transform: [0, 0, 1],
 
     setSortBy: (sortBy) => set(
@@ -92,6 +102,7 @@ export const useLibraryStore = create<LibraryStore>()(
     name: 'hepta-library-ui-prefs',
     partialize: (state) => ({
       previewZoomThreshold: state.previewZoomThreshold,
+      contentFontFamily: state.contentFontFamily,
     }),
   }),
 )

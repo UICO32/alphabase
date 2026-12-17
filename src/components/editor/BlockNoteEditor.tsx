@@ -28,6 +28,7 @@ import {
   isReadableImageUrl,
   readClipboardImageFiles,
   parseContentToBlocks,
+  withoutEmptyCardTitle,
   toComparableJson,
   SAVE_DEBOUNCE_MS
 } from '../../converters/richTextUtils'
@@ -178,7 +179,9 @@ const CardBlockNoteEditorInner = (
     const initialTraceDetailsRef = useRef({ contentLength: content.length })
 
     if (isFirstRender.current) {
-      initialContent.current = parseContentToBlocks(content)
+      const blocks = parseContentToBlocks(content)
+      const newCard = cardId && useViewStore.getState().autoEditCardId === cardId
+      initialContent.current = blocks && cardId && !newCard ? withoutEmptyCardTitle(blocks) : blocks
       isFirstRender.current = false
     }
 
@@ -632,7 +635,7 @@ const CardBlockNoteEditorInner = (
     }, [editor, editable])
 
     return (
-      <div ref={containerRef} spellCheck={false} style={{ position: 'relative', fontSize: '13px', lineHeight: '1.5' }} className={`card-blocknote-editor ${editable ? 'card-blocknote-editor--editable' : 'card-blocknote-editor--readonly'}`} onClickCapture={(e) => {
+      <div ref={containerRef} spellCheck={false} style={{ position: 'relative', fontSize: 'var(--editor-font-size, var(--content-font-size, 14px))', lineHeight: 'var(--editor-line-height, var(--content-line-height, 1.6))' }} className={`card-blocknote-editor ${editable ? 'card-blocknote-editor--editable' : 'card-blocknote-editor--readonly'}`} onClickCapture={(e) => {
         const cardRef = (e.target as HTMLElement).closest('[data-card-id]')
         if (cardRef) {
           const id = cardRef.getAttribute('data-card-id')

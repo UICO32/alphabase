@@ -1,7 +1,7 @@
 .card-blocknote-editor {
   position: relative;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: var(--content-font-size, 14px);
+  line-height: var(--content-line-height, 1.6);
 }
 
 .card-editor-entry {
@@ -106,6 +106,7 @@
 .card-blocknote-editor .bn-container {
   --bn-colors-editor-background: transparent;
   --bn-colors-editor-text: currentColor;
+  --bn-font-family: var(--content-font-family);
   color: inherit;
 }
 .card-blocknote-editor .bn-editor,
@@ -123,9 +124,65 @@
   font-size: inherit !important;
 }
 
+/* 编辑态与预览态统一使用 --content-font-family，覆盖 BlockNote 在
+   .bn-default-styles / .bn-container 中硬编码的 Inter 字体栈；连字策略
+   也在两侧统一关闭，避免同段文本在切换编辑时字距和连字跳变。 */
+.card-blocknote-editor .bn-default-styles,
+.card-blocknote-editor .bn-editor,
+.card-blocknote-editor .ProseMirror,
+.card-preview-native,
+.card-preview-native.bn-default-styles {
+  font-family: var(--content-font-family);
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0;
+}
+
+/* BlockNote 默认把标题设为 700；卡片内容区统一为 600，编辑与预览一致。 */
+.card-blocknote-editor .bn-editor :is(strong, b, th),
+.card-preview-native.bn-editor :is(strong, b, th),
+.card-blocknote-editor [data-content-type="heading"],
+.card-preview-native [data-content-type="heading"] {
+  font-weight: 600 !important;
+}
+
 .card-blocknote-editor .bn-inline-content:not([data-card-id]):not([data-tag-name]):not(blockquote),
 .card-preview-native .bn-inline-content:not([data-card-id]):not([data-tag-name]):not(blockquote) {
   color: inherit;
+}
+
+/* Match the ProseMirror line-break rules in serialized text. */
+.card-preview-native .bn-inline-content {
+  overflow-wrap: break-word;
+  white-space: break-spaces;
+}
+
+/* 编辑器用 trailingBreak 撑起空行；预览补相同的行盒，不向正文写入字符。 */
+.card-preview-native :is(.bn-inline-content, td > p, th > p):not(table):is(:empty, :has(> br:last-child))::after {
+  content: '\200b';
+}
+
+.card-preview-native [data-content-type="table"] :is(td, th):not([colwidth]) {
+  min-width: var(--default-cell-min-width) !important;
+}
+
+/* BlockNote 上移了表格 16px，但原位置仍占空间，外层又补了 16px 底距。
+   抵消这两段，只留内层的 16px 给增删行手柄。 */
+:is(.card-blocknote-editor .bn-editor, .card-preview-native) [data-content-type="table"] .tableWrapper {
+  margin-bottom: -16px;
+  padding-bottom: 0;
+}
+
+.card-blocknote-editor .bn-mantine .bn-extend-button-add-remove-rows {
+  margin-top: 2px;
+  height: 14px;
+}
+
+/* Keep the number and period on the same line even when the body wraps. */
+.card-blocknote-editor .bn-block-content[data-content-type="numberedListItem"]::before,
+.card-preview-native .bn-block-content[data-content-type="numberedListItem"]::before {
+  flex-shrink: 0;
+  overflow-wrap: normal;
+  white-space: nowrap;
 }
 
 /* ─── 引用块：编辑/预览统一样式（覆盖 BlockNote 硬编码灰，暗色下可见且两边一致）─── */

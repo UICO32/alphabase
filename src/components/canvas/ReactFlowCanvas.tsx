@@ -255,6 +255,15 @@ export function ReactFlowCanvas() {
     if (settled || previous?.zoom !== viewport.zoom) syncPreviewVisibility(viewport.zoom, settled)
     if (previous?.zoom !== viewport.zoom && !wheelZoomRef.current) applyCardInverseZoom(viewport.zoom)
     if (previous?.x !== viewport.x || previous.y !== viewport.y || previous.zoom !== viewport.zoom) {
+      // 分数像素平移时，文字基线和卡片边缘可能在不同帧取整。只补偿显示位置，
+      // 保留 React Flow 的原始坐标，避免连续拖拽或缩放产生累积误差。
+      const layer = canvasRef.current?.querySelector<HTMLElement>('.react-flow__viewport')
+      if (layer) {
+        const dpr = window.devicePixelRatio || 1
+        const dx = Math.round(viewport.x * dpr) / dpr - viewport.x
+        const dy = Math.round(viewport.y * dpr) / dpr - viewport.y
+        layer.style.translate = dx || dy ? `${dx}px ${dy}px` : ''
+      }
       backgroundFrameSchedulerRef.current?.()
     }
   }, [applyCardInverseZoom, syncPreviewVisibility])

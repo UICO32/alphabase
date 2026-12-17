@@ -1,4 +1,4 @@
-import DOMPurify from 'dompurify'
+import { EMPTY_CARD_PREVIEW, sanitizePreviewHTML } from '../../../converters/previewSanitizer'
 import { memo, useMemo, useState } from 'react'
 import { ExternalLink, Play } from 'lucide-react'
 import type { BlockNoteEditorHandle } from '../../editor/BlockNoteEditor'
@@ -62,7 +62,7 @@ export const CardContent = memo(function CardContent({
       {!isEditing && isWebMode && card?.sourceUrl ? (
         <CardWebPreview cardId={cardId} sourceUrl={card.sourceUrl} />
       ) : (
-        <div className="card-body-text h-full overflow-y-auto px-4" style={{ fontSize: '13px', lineHeight: '1.5' }}>
+        <div className="card-body-text h-full overflow-y-auto px-4" style={{ fontSize: 'var(--content-font-size, 14px)', lineHeight: 'var(--content-line-height, 1.6)' }}>
           {isEditing ? (
             <CardEditorEntry
               entryKey={cardId}
@@ -89,8 +89,8 @@ export const CardContent = memo(function CardContent({
 })
 
 const CardPreview = memo(function CardPreview({ cardId, previewHTML }: Pick<CardContentProps, 'cardId' | 'previewHTML' | 'content'>) {
-  const raw = previewHTML || useCardStore.getState().getPreviewHTML(cardId) || '<span style="opacity:0.5">点击编辑...</span>'
-  const sanitizedHTML = useMemo(() => DOMPurify.sanitize(raw, { ALLOWED_URI_REGEXP: /^(?:(?:hepta-media|https?|mailto|tel|data):|[^a-zA-Z]|[^a-zA-Z]javascript:)/i, ADD_URI_SAFE_ATTR: ['type'] }), [raw])
+  const raw = previewHTML || useCardStore.getState().getPreviewHTML(cardId) || EMPTY_CARD_PREVIEW
+  const sanitizedHTML = useMemo(() => sanitizePreviewHTML(raw), [raw])
   return (
     <div
       className="bn-editor bn-default-styles card-preview-native card-preview-content"

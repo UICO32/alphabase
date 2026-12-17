@@ -33,6 +33,15 @@ export async function readClipboardImageFiles() {
   }
 }
 
+// 只在展示和重新打开时跳过空标题，输入过程中保留光标所在的块。
+export function withoutEmptyCardTitle(blocks: unknown[]): unknown[] {
+  const first = blocks[0] as { type?: string; content?: unknown; children?: unknown[] } | undefined
+  if (first?.type !== 'heading' || first.children?.length || !Array.isArray(first.content)) return blocks
+  const empty = first.content.every(item => item?.type === 'text' && !item.text?.trim())
+  if (!empty) return blocks
+  return blocks.length > 1 ? blocks.slice(1) : [{ type: 'paragraph', content: [] }]
+}
+
 export function parseContentToBlocks(content: string): unknown[] | undefined {
   try {
     const parsed = JSON.parse(content)

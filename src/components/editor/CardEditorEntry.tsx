@@ -1,4 +1,3 @@
-import DOMPurify from 'dompurify'
 import {
   useCallback,
   useEffect,
@@ -16,6 +15,7 @@ import {
   editorEntryReducer,
 } from './editorEntryTransition'
 import { editorElementSnapshot, editorTrace } from './editorTrace'
+import { EMPTY_CARD_PREVIEW, sanitizePreviewHTML } from '../../converters/previewSanitizer'
 import './card-blocknote-editor.css'
 
 interface CardEditorEntryProps extends Omit<BlockNoteEditorProps, 'onReady'> {
@@ -25,8 +25,6 @@ interface CardEditorEntryProps extends Omit<BlockNoteEditorProps, 'onReady'> {
   mountEditor?: boolean
   revealAfterPaint?: boolean
 }
-
-const ALLOWED_PREVIEW_URI = /^(?:(?:hepta-media|https?|mailto|tel|data):|[^a-zA-Z]|[^a-zA-Z]javascript:)/i
 
 export function CardEditorEntry({
   entryKey,
@@ -57,8 +55,8 @@ export function CardEditorEntry({
     const cardId = editorProps.cardId
     const raw = previewHTML
       || (cardId ? useCardStore.getState().getPreviewHTML(cardId) : '')
-      || '<span style="opacity:0.5">双击编辑...</span>'
-    return DOMPurify.sanitize(raw, { ALLOWED_URI_REGEXP: ALLOWED_PREVIEW_URI, ADD_URI_SAFE_ATTR: ['type'] })
+      || EMPTY_CARD_PREVIEW
+    return sanitizePreviewHTML(raw)
   }, [showPreview, editorProps.cardId, editorProps.content, previewHTML])
   useEffect(() => {
     if (!traceLabel) return
