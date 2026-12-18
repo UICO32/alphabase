@@ -1,7 +1,19 @@
 import { test, expect } from '@playwright/test'
 
+// 保持骨架屏直到断言完成，避免应用加载较慢时 splash 提前移除造成竞态。
+async function keepSplash(page: import('@playwright/test').Page) {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, '__dismissSplash', {
+      configurable: true,
+      get: () => () => {},
+      set: () => {},
+    })
+  })
+}
+
 test.describe('Splash skeleton screen', () => {
   test('should show splash with skeleton layout on startup', async ({ page }) => {
+    await keepSplash(page)
     await page.goto('/')
 
     // Splash visible with logo
@@ -36,6 +48,7 @@ test.describe('Splash skeleton screen', () => {
   })
 
   test('should have correct panel dimensions', async ({ page }) => {
+    await keepSplash(page)
     await page.goto('/')
 
     const splash = page.locator('#splash')
@@ -53,6 +66,7 @@ test.describe('Splash skeleton screen', () => {
   })
 
   test('should have shimmer animation on skeleton bars', async ({ page }) => {
+    await keepSplash(page)
     await page.goto('/')
 
     const splash = page.locator('#splash')
