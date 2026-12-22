@@ -206,8 +206,8 @@ test.describe('顶部主题栏', () => {
     expect(dstBox).not.toBeNull()
     const before = await cardB.getAttribute('style')
     const beforeTransform = before?.match(/transform: [^;]+/)?.[0]
-    // 拖动：down on drag-handle → 移动到面板 → up
-    await page.mouse.move(srcBox!.x + srcBox!.width / 2, srcBox!.y + srcBox!.height / 2)
+    // 从标题栏空白处拖动，避开悬停显示的操作按钮。
+    await page.mouse.move(srcBox!.x + srcBox!.width / 4, srcBox!.y + srcBox!.height / 2)
     await page.mouse.down()
     await page.mouse.move(dstBox!.x + dstBox!.width / 2, dstBox!.y + dstBox!.height / 2, { steps: 15 })
     // 命中检测：拖动经过面板时应出现"松开置入"高亮

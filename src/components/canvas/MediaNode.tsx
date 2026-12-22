@@ -10,7 +10,7 @@ import { selectMediaVariant } from '../../media/selectMediaVariant'
 import { useMediaPlaybackStore } from '../../stores/mediaPlaybackStore'
 import { useDecodedImageUrl } from '../../hooks/useDecodedImageUrl'
 import { isMediaUrl } from '../../media/mediaUrl'
-import { ImageOcrDialog } from '../ui/ImageOcrDialog'
+import { LazyImageOcrDialog } from '../ui/LazyImageOcrDialog'
 
 type MediaNodeType = Node<MediaNodeData, 'media'>
 
@@ -267,7 +267,7 @@ export const MediaNode = memo(({ id, data, selected, width: nodeWidth }: NodePro
       )}
       <CardHandles />
       {ocrOpen && data.type === 'image' && (
-        <ImageOcrDialog key={data.url} media={data.url} name={data.name} onClose={() => setOcrOpen(false)} />
+        <LazyImageOcrDialog key={data.url} media={data.url} name={data.name} onClose={() => setOcrOpen(false)} />
       )}
     </div>
   )

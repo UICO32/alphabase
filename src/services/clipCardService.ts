@@ -1,4 +1,3 @@
-import { htmlToBlocks } from '../converters/htmlToBlocks'
 import { useCardStore } from '../stores/cardStore'
 import { useClipTaskStore } from '../stores/clipTaskStore'
 import { usePanelStore } from '../stores/panelStore'
@@ -75,7 +74,10 @@ export async function convertWebCardToArticle(cardId: string, workspacePath?: st
   if (taskStore.converting[cardId]) return null
   taskStore.setConverting(cardId, true)
   try {
-    const result = await clipUrl(card.sourceUrl, workspacePath ?? useWorkspaceStore.getState().currentWorkspace?.path)
+    const [result, { htmlToBlocks }] = await Promise.all([
+      clipUrl(card.sourceUrl, workspacePath ?? useWorkspaceStore.getState().currentWorkspace?.path),
+      import('../converters/htmlToBlocks'),
+    ])
     const current = useCardStore.getState().cards[cardId]
     if (!current || current.deletedAt != null) return null
     if (inferContentKind(current) !== 'web') return cardId

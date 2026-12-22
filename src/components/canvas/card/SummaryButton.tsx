@@ -1,12 +1,13 @@
-import { useState, useRef, useCallback, useEffect } from 'react'
+import { useState, useRef, useCallback, useEffect, lazy, Suspense } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { CARD_COLORS, type CardColor } from '../../../types/card'
 import { useAIStore, type SummaryFormat } from '../../../stores/aiStore'
 import { useCardStore } from '../../../stores/cardStore'
 import { SummaryFormatMenu } from './SummaryFormatMenu'
-import { SummaryBubble } from './SummaryBubble'
 import { useLibraryStore } from '../../../stores/libraryStore'
 import { usePanelStore } from '../../../stores/panelStore'
+
+const SummaryBubble = lazy(() => import('./SummaryBubble').then(module => ({ default: module.SummaryBubble })))
 
 interface SummaryButtonProps {
   onOpenChange?: (open: boolean) => void
@@ -155,10 +156,9 @@ export function SummaryButton({ color, visible, cardId, onOpenChange }: SummaryB
       )}
 
       {bubbleOpen && (
-        <SummaryBubble
-          cardId={cardId}
-          onClose={handleCloseBubble}
-        />
+        <Suspense fallback={null}>
+          <SummaryBubble cardId={cardId} onClose={handleCloseBubble} />
+        </Suspense>
       )}
     </>
   )

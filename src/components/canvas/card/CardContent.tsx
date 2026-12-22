@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ExternalLink, Play } from 'lucide-react'
 import type { BlockNoteEditorHandle, BlockNoteEditorProps } from '../../editor/BlockNoteEditor'
 import { useCardStore } from '../../../stores/cardStore'
@@ -7,10 +7,11 @@ import { usePanelStore } from '../../../stores/panelStore'
 import { useIsDarkMode } from '../../../hooks/useIsDarkMode'
 import { CardEditorEntry } from '../../editor/CardEditorEntry'
 import { ClipCardFace } from './ClipCardFace'
-import { ClipInlineWebview } from './ClipInlineWebview'
 import { inferContentKind } from '../../../utils/clipCards'
 import { EMPTY_CARD_PREVIEW, sanitizePreviewHTML } from '../../../converters/previewSanitizer'
 import { NativeCardPreview } from '../../editor/NativeCardPreview'
+
+const ClipInlineWebview = lazy(() => import('./ClipInlineWebview').then(module => ({ default: module.ClipInlineWebview })))
 
 interface CardContentProps {
   isEditing: boolean
@@ -115,7 +116,9 @@ export const CardContent = memo(function CardContent({
       onWheelCapture={canScroll ? (e) => e.stopPropagation() : undefined}
     >
       {!isEditing && isEmbeddedWeb ? (
-        <ClipInlineWebview cardId={cardId} />
+        <Suspense fallback={<ClipCardFace cardId={cardId} kind="web" />}>
+          <ClipInlineWebview cardId={cardId} />
+        </Suspense>
       ) : !isEditing && isClipVisual ? (
         <ClipCardFace cardId={cardId} kind={contentKind} />
       ) : !isEditing && isWebMode && card?.sourceUrl ? (

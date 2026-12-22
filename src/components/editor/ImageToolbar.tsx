@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useCallback, useLayoutEffect } from 'react
 import { createPortal } from 'react-dom'
 import { ToolbarActions } from './image-toolbar/ToolbarActions'
 import { CropOverlay } from './image-toolbar/CropOverlay'
-import { ImageOcrDialog } from '../ui/ImageOcrDialog'
+import { LazyImageOcrDialog } from '../ui/LazyImageOcrDialog'
 import { isMediaUrl } from '../../media/mediaUrl'
 
 interface ToolbarPosition {
@@ -205,7 +205,7 @@ export function ImageToolbar({ containerRef, editable, theme }: ImageToolbarProp
   }, [])
 
   if (ocrMedia) {
-    return <ImageOcrDialog media={ocrMedia} onClose={() => { setOcrMedia(null); setTarget(null) }} />
+    return <LazyImageOcrDialog media={ocrMedia} onClose={() => { setOcrMedia(null); setTarget(null) }} />
   }
   if (!target || !pos || !portalContainerRef.current) return null
 

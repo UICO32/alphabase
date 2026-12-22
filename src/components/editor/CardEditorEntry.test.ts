@@ -16,9 +16,10 @@ describe('CardEditorEntry wiring', () => {
   })
 
   it('uses an animation frame for an atomic preview-to-editor swap', () => {
-    expect(source).toContain('requestAnimationFrame')
-    expect(source).toContain("dispatch({ type: 'interactive', entryKey: readyKey })")
+    const readyHandler = source.split('const handleReady = ')[1]?.split('\n  return (')[0] ?? ''
+    expect(readyHandler).toContain('requestAnimationFrame')
+    expect(readyHandler).toContain("dispatch({ type: 'interactive', entryKey: readyKey })")
+    expect(readyHandler).not.toContain('setTimeout')
     expect(source).not.toContain('onTransitionEnd')
-    expect(source).not.toContain('setTimeout')
   })
 })

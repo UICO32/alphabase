@@ -12,7 +12,7 @@ import { useViewStore } from '../../stores/viewStore'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { useEmbeddingStore, type SearchResult } from '../../stores/embeddingStore'
 import { keywordHit, useContentIndex } from '../../stores/contentIndex'
-import { ImageOcrDialog } from './ImageOcrDialog'
+import { LazyImageOcrDialog } from './LazyImageOcrDialog'
 import { useTagStore } from '../../stores/tagStore'
 import { useAutoTagStore } from '../../stores/autoTagStore'
 import { EmptyState } from './SharedUI'
@@ -995,7 +995,7 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
       )}
 
       {imageHit && imageHit.path === workspacePath && (
-        <ImageOcrDialog key={imageHit.media} media={imageHit.media} initialQuery={imageHit.query} onClose={() => setImageHit(null)} />
+        <LazyImageOcrDialog key={imageHit.media} media={imageHit.media} initialQuery={imageHit.query} onClose={() => setImageHit(null)} />
       )}
       {editorId && (!resultLocation || resultLocation.search === currentTextSearch) && createPortal(
         <CardEditDialog key={editorId}

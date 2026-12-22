@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, Suspense, type CSSProperties } from 'react'
+import { lazy, useCallback, useEffect, useRef, Suspense, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 import { useViewStore } from '../../stores/viewStore'
 import { SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, usePanelStore, type RightPanelCardMode } from '../../stores/panelStore'
@@ -8,7 +8,6 @@ import { emit } from '../../stores/eventBus'
 import { useIsDarkMode } from '../../hooks/useIsDarkMode'
 import { CollapseButton } from './SharedUI'
 import { GalleryVerticalEnd, FileText, ArrowLeftToLine, Globe, Loader2 } from 'lucide-react'
-import { WebviewPanel } from './WebviewPanel'
 import { CardEditorEntry } from '../editor/CardEditorEntry'
 import type { BlockNoteEditorHandle } from '../editor/BlockNoteEditor'
 import { LazyCardLibraryView } from './lazyCardLibraryView'
@@ -37,6 +36,8 @@ interface BeginRightPanelResizeOptions {
   onWidthChange: (width: number) => void
   onEnd?: () => void
 }
+
+const WebviewPanel = lazy(() => import('./WebviewPanel').then(module => ({ default: module.WebviewPanel })))
 
 const RESIZING_CHROME_SELECTOR = [
   '.workspace-chrome-strip',
@@ -384,7 +385,7 @@ function ClipCardPanel({ cardId, mode, webviewUrl, setWebviewUrl }: {
         onPointerDownCapture={flushCanvasEditor}
       >
         {showWebview && webviewTarget ? (
-          <WebviewPanel url={webviewTarget} embedded />
+          <Suspense fallback={null}><WebviewPanel url={webviewTarget} embedded /></Suspense>
         ) : (
           <CardEditorEntry
             entryKey={cardId}

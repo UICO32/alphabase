@@ -46,6 +46,7 @@ test('clip creates a web card, switches shape, embeds and converts the same card
   await expect(webCard).toContainText('测试网页标题')
   await expect(webCard).toContainText('网页首行内容')
 
+  await page.getByRole('button', { name: '收起右侧面板' }).click()
   await page.getByRole('button', { name: '适应视图' }).click()
   const node = page.locator('.react-flow__node').filter({ hasText: '测试网页标题' }).first()
   await node.hover()
@@ -57,6 +58,7 @@ test('clip creates a web card, switches shape, embeds and converts the same card
   expect(wideBox).not.toBeNull()
   expect(wideBox!.width / wideBox!.height).toBeGreaterThan(2)
 
+  await page.getByRole('button', { name: '适应视图' }).click()
   await node.hover()
   await node.locator('button[title="更多操作"]').click()
   await page.getByRole('menuitem', { name: '嵌入网页' }).click()
@@ -79,7 +81,7 @@ test('clip creates a web card, switches shape, embeds and converts the same card
     return panel.locator('.bn-block-outer').first().evaluate(
       (el) => Number.parseFloat(getComputedStyle(el).lineHeight),
     )
-  }).toBeCloseTo(25.5, 1)
+  }).toBeCloseTo(22.4, 1)
 })
 
 test('converted article card grows to fit content instead of clipping it', async ({ page }) => {

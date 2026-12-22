@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
+import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, lazy, Suspense } from 'react'
 import { createPortal } from 'react-dom'
 import DOMPurify from 'dompurify'
 import {
@@ -30,7 +30,6 @@ import { canStack, normalizeStacks, stackOf } from './utils/cardStack'
 import { MediaNode } from './MediaNode'
 import { FrameNode } from './FrameNode'
 import { TextAnnotationNode } from './TextAnnotationNode'
-import { CardEditDialog } from '../ui/CardEditDialog'
 import { useViewStore } from '../../stores/viewStore'
 import { useThemeStore } from '../../stores/themeStore'
 import { useLibraryStore } from '../../stores/libraryStore'
@@ -67,6 +66,8 @@ import { createCanvasSpatialIndex, isBoundsCenterInsideRect, type CanvasSpatialI
 import { getVisibleCanvasEdges } from './utils/visibleCanvasEdges'
 import { MultiSelectionScaler, MultiSelectWatcher } from './MultiSelectionScaler'
 import type { BoardViewport } from '../../utils/workspace/types'
+
+const CardEditDialog = lazy(() => import('../ui/CardEditDialog').then(module => ({ default: module.CardEditDialog })))
 
 const nodeTypes = {
   card: CardNode,
@@ -1170,11 +1171,13 @@ export function ReactFlowCanvas() {
 
       {/* Bug4: 看板视图下点击 MiniCard 唤起居中编辑弹窗 */}
       {kanbanEditDialogCardId && createPortal(
-        <CardEditDialog
-          cardId={kanbanEditDialogCardId}
-          sourceRect={kanbanEditDialogSourceRect}
-          onClose={closeKanbanEditDialog}
-        />,
+        <Suspense fallback={null}>
+          <CardEditDialog
+            cardId={kanbanEditDialogCardId}
+            sourceRect={kanbanEditDialogSourceRect}
+            onClose={closeKanbanEditDialog}
+          />
+        </Suspense>,
         document.body,
       )}
 

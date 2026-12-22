@@ -53,6 +53,7 @@ export function CollapseButton({ direction, onClick }: {
         onClick()
       }}
       className="action-icon-btn w-7 h-7 rounded-md"
+      aria-label={direction === 'left' ? '收起左侧面板' : '收起右侧面板'}
     >
       {direction === 'left' ? <ArrowLeftToLine size={14} /> : <ArrowRightToLine size={14} />}
     </button>

@@ -35,9 +35,8 @@ test.describe('rich text canvas zoom cost', () => {
     }, { templates })
     expect(seed.success, seed.error).toBe(true)
 
-    await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length >= 40, undefined, { timeout: 30000 })
-    await page.waitForTimeout(1200)
-    expect(await page.locator('.card-preview-content').count()).toBe(40)
+    const cardBodies = page.locator('.react-flow__node[data-id^="e2e-rich-card-"] .card-preview-content')
+    await expect(cardBodies).toHaveCount(40, { timeout: 30000 })
 
     // 缩小进入缩放预览态（阈值 0.55）：滚轮平滑缩放的第一次事件可能落在画布初始化期间，循环到属性落定。
     for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -55,7 +54,7 @@ test.describe('rich text canvas zoom cost', () => {
 
     const previewState = await page.evaluate(() => {
       const canvas = document.querySelector('.canvas-root') as HTMLElement
-      const body = document.querySelector('.card-preview-content') as HTMLElement
+      const body = canvas.querySelector('[data-id="e2e-rich-card-0"] .card-preview-content') as HTMLElement
       const zoomPreview = document.querySelector('.zoom-preview') as HTMLElement
       return {
         bodyDisplay: getComputedStyle(body).display,
@@ -84,6 +83,6 @@ test.describe('rich text canvas zoom cost', () => {
       { timeout: 5000 },
     ).toBe('false')
     await page.waitForTimeout(400)
-    expect(await page.locator('.card-preview-content').first().evaluate(el => getComputedStyle(el).display)).not.toBe('none')
+    await expect(cardBodies.first()).not.toHaveCSS('display', 'none')
   })
 })

@@ -8,7 +8,7 @@ import { storeImageFileForWorkspace } from '../../media/imagePipeline'
 import { resolveMediaUrlForDisplay } from '../../media/resolveMediaUrl'
 import { isMediaUrl } from '../../media/mediaUrl'
 import { Button } from '../ui/Button'
-import { ImageOcrDialog } from '../ui/ImageOcrDialog'
+import { LazyImageOcrDialog } from '../ui/LazyImageOcrDialog'
 
 interface ImageRowBlockProps {
   urls: string[]
@@ -176,7 +176,7 @@ export const ImageRowBlock: FC<ImageRowBlockProps> = ({
           </div>
         )
       })}
-      {ocrMedia && <ImageOcrDialog media={ocrMedia} onClose={() => setOcrMedia(null)} />}
+      {ocrMedia && <LazyImageOcrDialog media={ocrMedia} onClose={() => setOcrMedia(null)} />}
       {editable && emptySlots > 0 && Array.from({ length: Math.min(emptySlots, 4 - urls.length) }).map((_, i) => {
         const slotIndex = urls.length + i
         const isActive = activeSlot === slotIndex

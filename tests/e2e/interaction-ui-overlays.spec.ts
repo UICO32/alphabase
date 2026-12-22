@@ -99,9 +99,10 @@ test('command bar and card editor remain viewport-safe and dismiss with Escape',
   // the board so the library click opens the card-edit dialog instead of
   // following the "already on canvas" locate behavior.
   await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '适应视图' }).click()
   const canvasCard = page.locator('.react-flow__node').last()
   await canvasCard.hover()
-  await page.getByTitle('更多操作').click()
+  await canvasCard.getByTitle('更多操作').click()
   await page.getByRole('menuitem', { name: '移出白板' }).click()
 
   const openRight = page.getByRole('button', { name: '打开右侧面板' })

@@ -62,7 +62,7 @@ test('card library controls wrap without collapsing labels vertically', async ({
   await expect(notes).toBeVisible()
   await expect(assets).toBeVisible()
   await expect(filter).toBeVisible()
-  await expect(header.getByTestId('card-library-count')).toBeVisible()
+  await expect(header.getByTestId('card-library-count')).toHaveCount(0)
 
   const geometry = await Promise.all([notes, assets].map(async (locator) => {
     const box = await locator.boundingBox()

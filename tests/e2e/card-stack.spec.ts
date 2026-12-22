@@ -151,6 +151,8 @@ test('group selected cards, move together and undo dissolution', async ({ page }
 })
 
 test('persist a folded row, preview it, expand and undo', async ({ page }) => {
+  // 给并列组和两侧面板留出足够空间，重载前后保持同一画布尺寸。
+  await page.setViewportSize({ width: 1600, height: 720 })
   const owner = seedCard(page, 3)
   const other = seedCard(page, 1)
   const dest = await rectOf(owner)

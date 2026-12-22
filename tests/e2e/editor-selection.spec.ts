@@ -211,7 +211,7 @@ test.describe('card editor text selection', () => {
       fs.writeFileSync(file, JSON.stringify(card))
       await installTestWorkspaceFs(page, tmpDir)
       await page.goto('/')
-      const body = page.locator('.card-body-text')
+      const body = page.locator(`.react-flow__node[data-id="${CARD_ID}"] .card-body-text`)
       const preview = body.locator('.card-preview-native')
       const editor = body.locator('.ProseMirror')
       const layout = (root: Locator) => root.evaluate(element => {
@@ -276,7 +276,6 @@ test.describe('card editor text selection', () => {
 
       await panel.getByRole('tab', { name: '卡片库', exact: true }).click()
       await cardTab.click()
-      await editorTab.click()
       await expect(sideEditor.locator('p').first()).toHaveText(/^侧栏输入画布输入/)
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })
@@ -360,7 +359,15 @@ test.describe('card editor text selection', () => {
       await expect(editor).toBeFocused()
       await expect(editor).toHaveText('k')
       const id = await editor.evaluate(el => el.closest('.react-flow__node')!.getAttribute('data-id'))
-      await page.mouse.click(800, 610)
+      const blank = await page.locator('.react-flow__pane').evaluate(pane => {
+        const { left, top, width, height } = pane.getBoundingClientRect()
+        return [[0.25, 0.25], [0.5, 0.25], [0.75, 0.25], [0.25, 0.75], [0.5, 0.75], [0.75, 0.75]]
+          .map(([x, y]) => ({ x: left + width * x, y: top + height * y }))
+          .find(({ x, y }) => document.elementFromPoint(x, y) === pane)
+      })
+      expect(blank, '画布应有可点击的空白').toBeDefined()
+      await page.mouse.click(blank!.x, blank!.y)
+      await expect(editor).toHaveCount(0)
       await expect(page.locator('.react-flow__node')).toHaveCount(2)
       // 不等待历史或落盘防抖，连续撤销、重做也应保留同一张卡片。
       const created = page.locator(`.react-flow__node[data-id="${id}"]`)
@@ -494,14 +501,15 @@ test.describe('card editor text selection', () => {
       await expect(page.locator(`[data-id="${CARD_ID}"] .ProseMirror`)).toBeFocused()
       await expect(page.locator('.react-flow__node .card-preview-native')).toContainText('新卡第一段')
       // 初始视口会自动适配，按实际卡片位置取两张卡片之间的空白。
-      const [left, right] = await page.locator('.card-node-default').evaluateAll(cards =>
+      const [left, right] = await page.locator('.react-flow__node .card-node-default').evaluateAll(cards =>
         cards.map(card => card.getBoundingClientRect().toJSON()).sort((a, b) => a.left - b.left),
       )
       const gapX = (left.right + right.left) / 2
       const gapY = left.top + left.height / 2
       await page.mouse.dblclick(gapX, gapY)
       await expect(editor).toBeFocused()
-      await page.mouse.click((left.right + gapX) / 2, gapY)
+      await page.locator(`[data-id="${CARD_ID}"] .card-preview-native p`).first().click()
+      await expect(page.locator(`[data-id="${CARD_ID}"] .ProseMirror`)).toBeFocused()
       await expect(page.locator('.react-flow__node')).toHaveCount(2)
     } finally {
       await page.close()
