@@ -41,13 +41,13 @@ async function box(element: Locator) {
   return rect
 }
 
-test('新建即输入，输入时只显示光标，退出后恢复操作条', async ({ page }) => {
-  await page.getByRole('button', { name: '文本注释工具' }).click()
-  await page.mouse.click(460, 420)
-  await page.keyboard.press('k')
+test('隐藏新建入口，已有文本注释仍可编辑，退出后恢复操作条', async ({ page }) => {
+  await expect(page.getByRole('button', { name: '文本注释工具' })).toHaveCount(0)
+  await page.locator('.annotation-textarea').click()
   const editing = page.locator('.text-anno-node--editing')
   const area = editing.locator('textarea')
   await expect(area).toBeFocused()
+  await area.fill('k')
   await expect(area).toHaveValue('k')
   await expect(area).toHaveCSS('caret-color', await area.evaluate(el => getComputedStyle(el).color))
   await expect(editing).toHaveCSS('outline-style', 'none')

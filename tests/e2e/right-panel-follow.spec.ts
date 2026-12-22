@@ -64,7 +64,7 @@ test('right panel editor follows switching to another card', async ({ page }) =>
 
     await cardB.locator('.card-preview-native p').first().click()
     await expect(panel.locator('.ProseMirror')).toContainText('卡片B正文内容')
-    await expect(panel.getByRole('tab', { name: '编辑', exact: true })).toHaveAttribute('aria-selected', 'true')
+    await expect(panel.locator('.ProseMirror')).toBeEditable()
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }

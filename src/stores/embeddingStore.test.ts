@@ -30,9 +30,6 @@ beforeEach(() => {
     searchScores: {},
     dragRelatedScores: {},
     searching: false,
-    downloading: false,
-    downloadProgress: 0,
-    downloadCurrentFile: '',
   })
 })
 
@@ -238,49 +235,6 @@ describe('embeddingStore incremental indexing', () => {
       expect(indexCard).toHaveBeenCalledWith('card-1')
     } finally {
       vi.useRealTimers()
-    }
-  })
-})
-
-describe('embeddingStore model download', () => {
-  it('waits for the downloaded model and starts indexing automatically', async () => {
-    const offProgress = vi.fn()
-    const offComplete = vi.fn()
-    const offError = vi.fn()
-    installEmbeddingApi({
-      onDownloadProgress: vi.fn(() => offProgress),
-      onDownloadComplete: vi.fn(() => offComplete),
-      onDownloadError: vi.fn(() => offError),
-      downloadModel: vi.fn().mockResolvedValue({ success: true }),
-      getStatus: vi.fn().mockResolvedValue({
-        initialized: true,
-        modelAvailable: true,
-        initializationError: null,
-        modelDir: 'D:/app-data/embedding',
-        docCount: 0,
-        totalCards: 2,
-      }),
-    })
-    const originalStartIndexing = embeddingStore.getState().startIndexing
-    const startIndexing = vi.fn().mockResolvedValue(undefined)
-    embeddingStore.setState({ startIndexing })
-
-    try {
-      await embeddingStore.getState().downloadModel()
-
-      expect(startIndexing).toHaveBeenCalledOnce()
-      expect(embeddingStore.getState()).toMatchObject({
-        downloading: false,
-        downloadProgress: 100,
-        modelAvailable: true,
-        modelLoaded: true,
-        modelDir: 'D:/app-data/embedding',
-      })
-      expect(offProgress).toHaveBeenCalledOnce()
-      expect(offComplete).toHaveBeenCalledOnce()
-      expect(offError).toHaveBeenCalledOnce()
-    } finally {
-      embeddingStore.setState({ startIndexing: originalStartIndexing })
     }
   })
 })

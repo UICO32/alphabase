@@ -16,11 +16,16 @@
 /*
  * 缩放预览态下卡片正文已被标题/摘要完整遮住，却仍在逐帧排版和重栅格化：
  * 上百张长文本卡片合计上万个文本节点，是缩小画布时卡顿的主要来源。
- * 直接不参与布局与绘制即可，放大回预览阈值以上会自动恢复。
+ * 固定高度卡片可以跳过布局。自适应高度的卡片和堆叠封面依赖正文撑高，只跳过绘制。
  * 仅切换有文字预览的卡片，纯媒体卡仍显示原有内容。
  */
 .card-body:has(+ .zoom-preview) .card-preview-content {
   display: none;
+}
+
+.card-node-default[data-auto-height] > .card-body:has(+ .zoom-preview) .card-preview-content {
+  display: block;
+  visibility: hidden;
 }
 
 .zoom-preview-text {

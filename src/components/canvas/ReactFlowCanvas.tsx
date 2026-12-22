@@ -21,6 +21,10 @@ import { ErrorBoundary } from '../ErrorBoundary'
 
 import { CardNode } from './CardNode'
 import { CardStackTools } from './CardStackTools'
+import { CardRowTools } from './CardRowTools'
+import { normalizeRows, setRowCollapsed } from './utils/cardRow'
+import { isFoldedMember } from './utils/rowDrop'
+import './rowDrop.css'
 import { AnnotationContext } from './card/annotationContext'
 import { canStack, normalizeStacks, stackOf } from './utils/cardStack'
 import { MediaNode } from './MediaNode'
@@ -35,7 +39,7 @@ import { useBoardStore } from '../../stores/boardStore'
 import { useCanvasPresenceStore } from '../../stores/canvasPresenceStore'
 import { emit } from '../../stores/eventBus'
 import { MemoizedConnectionEdge } from './ConnectionEdge'
-import { CustomConnectionLine, setNodesRef } from './CustomConnectionLine'
+import { CustomConnectionLine, EdgeReconnectSnap } from './CustomConnectionLine'
 import { AdaptiveBackground } from './AdaptiveBackground'
 import { ConnectionPreview } from './ConnectionPreview'
 import { AlignmentToolbar } from './AlignmentToolbar'
@@ -55,6 +59,7 @@ import { useEvent } from '../../hooks/useEvent'
 import { useCanvasDoubleClick } from '../../hooks/useCanvasDoubleClick'
 import { type GlobalCard } from '../../stores/cardStore'
 import { connectionMediator } from './utils/connectionMediator'
+import { resolveConnectionSnap } from './utils/connectionSnap'
 import { kanbanDragPreview } from './utils/kanbanDragPreview'
 import { useFrameInteraction, exitLassoMode, setLassoRect, setLassoSelectedCardIds, exitTextToolMode, setAutoEditAnnoId } from './utils/frameInteraction'
 import { CardNodeData, DEFAULT_CARD_WIDTH, DEFAULT_CARD_HEIGHT, DEFAULT_ANNOTATION_WIDTH, DEFAULT_ANNOTATION_HEIGHT, DEFAULT_ANNOTATION_CONTENT } from '../../types/card'
@@ -82,7 +87,7 @@ const edgeTypes = {
  * 现在只写 Frame 节点：它用该变量做标签/边框的逆向缩放。
  *
  * 卡片描边用独立的 --card-inv-zoom（CSS 中已注册为非继承属性），由
- * applyCardInverseZoom 在缩放过程中按比例写回卡片元素，屏幕上的描边恒为 1px。
+ * applyCardInverseZoom 在缩放结束后按最终比例写回卡片元素。
  */
 function applyInverseZoom(canvas: HTMLElement, zoom: number) {
   const value = String(1 / zoom)
@@ -161,9 +166,8 @@ export function ReactFlowCanvas() {
   }, [nodes, edges])
   useEffect(() => {
     if (isDraggingNode) return
-    spatialIndexRef.current = createCanvasSpatialIndex(nodes)
+    spatialIndexRef.current = createCanvasSpatialIndex(nodes.filter(n => !isFoldedMember(n)))
   }, [nodes, isDraggingNode])
-  useEffect(() => { setNodesRef(nodes) }, [nodes])
   useLayoutEffect(() => {
     const presenceStore = useCanvasPresenceStore.getState()
     if (!activeBoardId) {
@@ -212,7 +216,6 @@ export function ReactFlowCanvas() {
 
   const canvasRef = useRef<HTMLDivElement>(null)
   const visualViewportRef = useRef<BoardViewport | null>(null)
-  const cardZoomRef = useRef(1)
   // 滚轮手势期间视口走合成层位图，逐帧改描边会强制整层重栅格；停手后统一补一次。
   const wheelZoomRef = useRef(false)
   const handleZoomGestureStart = useCallback(() => {
@@ -222,11 +225,7 @@ export function ReactFlowCanvas() {
     wheelZoomRef.current = false
   }, [])
 
-  // 卡片描边保持屏幕 1px：缩放时按比例反算宽度。只在缩放比例变化 15% 时更新，
-  // 避免每帧给上百张卡片写样式；配合 box-shadow 的过渡，视觉上仍然连续。
-  const applyCardInverseZoom = useCallback((zoom: number, force = false) => {
-    if (!force && Math.abs(zoom / cardZoomRef.current - 1) < 0.15) return
-    cardZoomRef.current = zoom
+  const applyCardInverseZoom = useCallback((zoom: number) => {
     const canvas = canvasRef.current
     if (!canvas) return
     const value = String(1 / zoom)
@@ -236,20 +235,34 @@ export function ReactFlowCanvas() {
   }, [])
   // 新挂载的卡片默认描边是 1px（未乘逆缩放），挂载后按当前缩放补一次。
   useEffect(() => {
-    applyCardInverseZoom(useLibraryStore.getState().zoom, true)
+    applyCardInverseZoom(useLibraryStore.getState().zoom)
   }, [applyCardInverseZoom, nodes.length])
 
   const backgroundFrameSchedulerRef = useRef<(() => void) | null>(null)
   const syncPreviewVisibility = useCallback((zoom: number, settled: boolean) => {
+    // 缩放动画进行中保持当前渲染形态，停手后再切换正文/缩略图。
+    // 中途往复装卸会让卡片文字在标题、正文之间跳变，看起来像文字抖动。
+    if (!settled) return
     const library = useLibraryStore.getState()
-    // 滚轮在阈值附近来回移动时避免反复装卸正文。停下后严格遵循设置。
-    const margin = settled ? 0 : (library.isZoomPreviewVisible ? 0.015 : -0.015)
-    const visible = zoom <= previewZoomThreshold + margin
+    const visible = zoom <= previewZoomThreshold
     const canvas = canvasRef.current
     if (canvas && canvas.dataset.zoomPreviewVisible !== String(visible)) {
       canvas.dataset.zoomPreviewVisible = String(visible)
     }
-    if (library.isZoomPreviewVisible !== visible) library.setZoomPreviewVisible(visible)
+    if (library.isZoomPreviewVisible === visible) return
+    if (visible) {
+      // 先提交正在输入的内容，再卸载编辑器和批注输入框。
+      const active = document.activeElement
+      if (active instanceof HTMLInputElement && active.closest('.annotation-anchor, .row-face-annotation')) {
+        active.blur()
+      }
+      const view = useViewStore.getState()
+      if (view.canvasEditingCardId) {
+        emit('flush-card-editors', undefined)
+        view.closeCardEditor()
+      }
+    }
+    library.setZoomPreviewVisible(visible)
   }, [previewZoomThreshold])
 
   const updateVisualViewport = useCallback((viewport: BoardViewport, settled = false) => {
@@ -257,20 +270,18 @@ export function ReactFlowCanvas() {
     visualViewportRef.current = viewport
 
     if (settled || previous?.zoom !== viewport.zoom) syncPreviewVisibility(viewport.zoom, settled)
-    if (previous?.zoom !== viewport.zoom && !wheelZoomRef.current) applyCardInverseZoom(viewport.zoom)
-    if (previous?.x !== viewport.x || previous.y !== viewport.y || previous.zoom !== viewport.zoom) {
-      // 分数像素平移时，文字基线和卡片边缘可能在不同帧取整。只补偿显示位置，
-      // 保留 React Flow 的原始坐标，避免连续拖拽或缩放产生累积误差。
-      const layer = canvasRef.current?.querySelector<HTMLElement>('.react-flow__viewport')
-      if (layer) {
-        const dpr = window.devicePixelRatio || 1
-        const dx = Math.round(viewport.x * dpr) / dpr - viewport.x
-        const dy = Math.round(viewport.y * dpr) / dpr - viewport.y
-        layer.style.translate = dx || dy ? `${dx}px ${dy}px` : ''
+    // 触控板和快捷键走 React Flow 原生视口，和滚轮一样只在停止后重绘描边。
+    if (canvasRef.current && !wheelZoomRef.current) {
+      if (settled) delete canvasRef.current.dataset.scaling
+      else if (previous && previous.zoom !== viewport.zoom && !canvasRef.current.dataset.scaling) {
+        canvasRef.current.dataset.scaling = 'true'
       }
+    }
+    if (previous?.x !== viewport.x || previous.y !== viewport.y || previous.zoom !== viewport.zoom) {
+      // 保留同一变换中的小数位移与缩放，避免鼠标锚点在相邻像素之间来回跳动。
       backgroundFrameSchedulerRef.current?.()
     }
-  }, [applyCardInverseZoom, syncPreviewVisibility])
+  }, [syncPreviewVisibility])
 
   const settleVisualViewport = useCallback((viewport: BoardViewport) => {
     updateVisualViewport(viewport, true)
@@ -278,7 +289,7 @@ export function ReactFlowCanvas() {
     setSettledViewport(previous => previous?.x === x && previous.y === y && previous.zoom === zoom ? previous : viewport)
     const library = useLibraryStore.getState()
     if (library.zoom !== zoom && canvasRef.current) applyInverseZoom(canvasRef.current, zoom)
-    applyCardInverseZoom(zoom, true)
+    applyCardInverseZoom(zoom)
     const [tx, ty, scale] = library.transform
     if (tx !== x || ty !== y || scale !== zoom || library.zoom !== zoom) {
       useLibraryStore.setState({ transform: [x, y, zoom], zoom })
@@ -308,7 +319,7 @@ export function ReactFlowCanvas() {
       reactFlowInstance.current?.fitView({ nodes: [node], duration: 300, padding: 0.35, maxZoom: 1.15 })
     }
   })
-  const { onConnect, onReconnect, onReconnectEnd } = useCanvasConnection({ setEdges })
+  const { onConnect, onReconnect } = useCanvasConnection({ setEdges })
   const { onNodeDrag, onNodeDragStart: snapDragStart, onNodeDragStop: originalOnNodeDragStop } = useCanvasDrag({
     reactFlowInstance,
     spatialIndexRef,
@@ -322,7 +333,10 @@ export function ReactFlowCanvas() {
   const snapshotNow = useCallback(() => record(capture()), [record, capture])
   const annotationActions = useMemo(() => ({ snapshotNow, setNodes }), [snapshotNow, setNodes])
   useLayoutEffect(() => clear(), [activeBoardId, clear])
-  useCanvasKeyboard({ undo, redo, setNodes, setEdges, clear, capture, snapshotNow, getNodes: () => nodesRef.current })
+  useCanvasKeyboard({
+    undo, redo, setNodes, setEdges, clear, capture, snapshotNow,
+    getNodes: () => nodesRef.current, reactFlowInstance, canvasRef, lastMousePosRef,
+  })
 
   // Bug1: 拖拽 Frame 时禁用 backdrop-filter 避免遮盖卡片
   // 拖拽开始前立即记录当前状态（无 debounce），确保 undo 能回到拖拽前位置
@@ -670,6 +684,21 @@ export function ReactFlowCanvas() {
       return
     }
 
+    const pending = connectionMediator.getPending()
+    const instance = reactFlowInstance.current
+    if (pending && instance) {
+      const candidate = resolveConnectionSnap(
+        spatialIndexRef.current,
+        instance,
+        { x: event.clientX, y: event.clientY },
+        pending.sourceNodeId,
+      )
+      if (candidate?.isNearTargetHandle) {
+        connectionMediator.setPreviewCandidate(candidate)
+        connectionMediator.complete(candidate.targetNodeId, candidate.targetHandleId)
+        return
+      }
+    }
     connectionMediator.clear()
     kanbanDragPreview.clear()
     setSelectionForAlignment({ nodes: [], edges: [] })
@@ -690,6 +719,7 @@ export function ReactFlowCanvas() {
   }, [setNodes, setEdges, isTextToolMode, snapshotNow])
 
   const handleActivateCardEditor = useCallback((cardId: string) => {
+    if (useLibraryStore.getState().isZoomPreviewVisible) return
     const viewState = useViewStore.getState()
     if (viewState.editingCardId !== cardId) {
       viewState.setEditingCardId(cardId)
@@ -746,6 +776,17 @@ export function ReactFlowCanvas() {
   const editingCardId = useViewStore(s => s.editingCardId)
   const canvasEditingCardId = useViewStore(s => s.canvasEditingCardId)
   useLayoutEffect(() => {
+    if (isDraggingNode || !nodes.some(n => n.data.row)) return
+    const normalized = normalizeRows(nodes)
+    const editing = canvasEditingCardId && normalized.find(n =>
+      n.data.cardId === canvasEditingCardId && isFoldedMember(n))
+    if (editing) {
+      setNodes(prev => setRowCollapsed(normalizeRows(prev), editing.id, false))
+    } else if (normalized !== nodes) {
+      setNodes(normalizeRows)
+    }
+  }, [nodes, isDraggingNode, canvasEditingCardId, setNodes])
+  useLayoutEffect(() => {
     if (isDraggingNode || !nodes.some(node => node.data.stack !== undefined)) return
     const next = normalizeStacks(nodes)
     if (next !== nodes) setNodes(normalizeStacks)
@@ -764,7 +805,9 @@ export function ReactFlowCanvas() {
     const frames: Node[] = []
     const others: Node[] = []
     for (const node of nodes) {
-      if (node.type === 'frame') {
+      if (isFoldedMember(node)) {
+        others.push({ ...node, hidden: true, selected: false })
+      } else if (node.type === 'frame') {
         frames.push(node)
       } else if (node.type === 'text' && (node.width == null || node.height != null)) {
         // 旧画板可能只保存 data.width。文本高度始终由当前行数决定。
@@ -790,8 +833,8 @@ export function ReactFlowCanvas() {
 
   const selectedNodesForAlignment = useMemo(() => {
     if (isDraggingNode) return []
-    const nodeIds = new Set(nodes.map(n => n.id))
-    return selectionForAlignment.nodes.filter(n => nodeIds.has(n.id))
+    const selectedIds = new Set(selectionForAlignment.nodes.map(n => n.id))
+    return nodes.filter(n => selectedIds.has(n.id))
   }, [isDraggingNode, nodes, selectionForAlignment.nodes])
   const selectedEdgesForAlignment = useMemo(() => {
     if (isDraggingNode) return []
@@ -822,7 +865,12 @@ export function ReactFlowCanvas() {
   }, [setNodes, snapshotNow])
 
   // 看板 Frame 内的卡片之间隐藏连接线
-  const visibleEdges = useMemo(() => getVisibleCanvasEdges(nodes, edges), [nodes, edges])
+  const rowSelection = isMultiSelected && nodes.some(n => n.selected && n.data.row)
+  const visibleEdges = useMemo(() => {
+    const visible = getVisibleCanvasEdges(nodes, edges)
+    const folded = new Set(nodes.filter(isFoldedMember).map(n => n.id))
+    return folded.size ? visible.filter(e => !folded.has(e.source) && !folded.has(e.target)) : visible
+  }, [nodes, edges])
   const suggestedCards = useMemo(() => {
     const boardCardIds = new Set(
       nodes
@@ -870,7 +918,7 @@ export function ReactFlowCanvas() {
   return (
     <ErrorBoundary>
 		    <div
-          className={`canvas-root w-full h-full bg-surface-app ${isLassoMode ? 'lasso-mode' : ''} ${isTextToolMode ? 'text-tool-mode' : ''}`}
+          className={`canvas-root w-full h-full overflow-clip bg-surface-app ${isLassoMode ? 'lasso-mode' : ''} ${isTextToolMode ? 'text-tool-mode' : ''}`}
           ref={canvasRef}
           onMouseDown={handleDoubleClickMouseDown}
           onDoubleClick={handleDoubleClick}
@@ -896,10 +944,10 @@ export function ReactFlowCanvas() {
         onNodeDragStart={onNodeDragStart}
         onNodeDragStop={onNodeDragStopWithCleanup}
         onReconnect={onReconnect}
-        onReconnectEnd={onReconnectEnd}
         onDragOver={handleDragOver}
         onDrop={handleDrop}
         edgesReconnectable
+        reconnectRadius={12}
         connectionMode={ConnectionMode.Loose}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
@@ -921,6 +969,7 @@ export function ReactFlowCanvas() {
         maxZoom={4}
         nodeDragThreshold={3}
         >
+        <EdgeReconnectSnap />
         <AdaptiveBackground
           color={isDarkMode ? '#ffffff' : '#18181b'}
           pattern={gridPattern}
@@ -937,7 +986,7 @@ export function ReactFlowCanvas() {
           nodeColor={(node) => (node.type === 'frame' ? 'transparent' : 'var(--fg-quaternary)')}
           maskColor={isDarkMode ? 'rgba(9, 10, 12, 0.55)' : 'rgba(238, 236, 231, 0.6)'}
         />
-        <AlignmentToolbar
+        {!rowSelection && <AlignmentToolbar
           selectedNodes={selectedNodesForAlignment}
           selectedEdges={selectedEdgesForAlignment}
           reactFlowInstance={reactFlowInstance}
@@ -945,10 +994,11 @@ export function ReactFlowCanvas() {
           onApplyAlignment={onApplyAlignment}
           onApplyScale={onApplyScale}
           isDraggingNode={isDraggingNode}
-        />
+        />}
         {stackSelection && stackOf(stackSelection) && <CardStackTools nodes={nodes} selected={stackSelection} setNodes={setNodes} snapshot={snapshotNow} />}
+        <CardRowTools nodes={nodes} setNodes={setNodes} snapshot={snapshotNow} dragging={isDraggingNode} />
         <MultiSelectWatcher onChange={handleMultiSelectChange} />
-        <MultiSelectionScaler onScaleStart={snapshotNow} />
+        {!rowSelection && <MultiSelectionScaler onScaleStart={snapshotNow} />}
         </ReactFlow>
         </AnnotationContext.Provider>
       </MultiSelectContext.Provider>

@@ -24,11 +24,6 @@ export function normalizeClipId(url: string): string {
   }
 }
 
-export function getClipId(card: Pick<GlobalCard, 'clipId' | 'sourceUrl'>): string | null {
-  if (card.clipId) return card.clipId
-  return card.sourceUrl ? normalizeClipId(card.sourceUrl) : null
-}
-
 /**
  * 新卡片用 contentKind 显式标记。旧卡片没有该字段时按现有字段推断：
  * sourceUrl + viewMode:web 视作网页/视频卡，其余带 sourceUrl 的视作文章卡。

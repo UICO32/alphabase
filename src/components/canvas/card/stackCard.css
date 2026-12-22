@@ -49,9 +49,3 @@
   min-height: 0;
   height: auto;
 }
-
-/* Keep the front card's natural height stable under the low-zoom summary. */
-.stack-card[data-stack-auto-height='true'] .card-body:has(+ .zoom-preview) .card-preview-content {
-  display: block;
-  visibility: hidden;
-}

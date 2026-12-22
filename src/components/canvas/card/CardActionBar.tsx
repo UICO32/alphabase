@@ -1,5 +1,5 @@
-import { memo, forwardRef, useState } from 'react'
-import { ChevronDown, ArrowUpRight, PanelRight, MoreHorizontal } from 'lucide-react'
+import { memo, forwardRef, useEffect, useRef, useState } from 'react'
+import { ChevronDown, Maximize2, ArrowUpRight, PanelRight, MoreHorizontal } from 'lucide-react'
 import { useLibraryStore } from '../../../stores/libraryStore'
 import { usePanelStore } from '../../../stores/panelStore'
 import { useCardStore, useCard } from '../../../stores/cardStore'
@@ -12,6 +12,7 @@ import { OutcomeMenu } from './OutcomeMenu'
 import { getVideoEmbedUrl, inferContentKind } from '../../../utils/clipCards'
 
 interface CardActionBarProps {
+  thoughtView?: 'light' | 'full' | 'folded'
   cardId: string
   color: CardColor
   collapsed: boolean
@@ -26,6 +27,7 @@ interface CardActionBarProps {
 }
 
 export const CardActionBar = memo(function CardActionBar({
+  thoughtView,
   cardId,
   color,
   collapsed,
@@ -58,26 +60,38 @@ export const CardActionBar = memo(function CardActionBar({
   } : undefined
 
   const [moreOpen, setMoreOpen] = useState(false)
-  const showIcons = isHovered || selected || isConnecting || moreOpen
+  const [headerHovered, setHeaderHovered] = useState(false)
+  const hideTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(hideTimer.current), [])
+  const [summaryOpen, setSummaryOpen] = useState(false)
+  const [outcomeOpen, setOutcomeOpen] = useState(false)
+  const compact = thoughtView === 'light' || thoughtView === 'folded'
   const streamingCardId = useAIStore(s => s.streamingCardId)
-  const showSummary = showIcons || streamingCardId === cardId
+  const showIcons = isHovered || headerHovered || moreOpen || outcomeOpen ||
+    (!compact && (summaryOpen || streamingCardId === cardId)) || (!thoughtView && (selected || isConnecting))
 
   return (
     <div
-      className="card-drag-handle relative flex min-h-9 shrink-0 flex-wrap items-center justify-between px-2"
+      className={compact
+        ? 'card-drag-handle relative flex h-8 shrink-0 items-center px-2'
+        : 'card-drag-handle relative flex min-h-9 shrink-0 flex-wrap items-center justify-between px-2'}
       style={{ cursor: 'grab', userSelect: 'none' }}
+      onPointerEnter={thoughtView ? () => {
+        window.clearTimeout(hideTimer.current)
+        setHeaderHovered(true)
+      } : undefined}
+      onPointerLeave={thoughtView ? () => {
+        // 越过缩放边后移回按钮，给指针留一点回程时间。
+        window.clearTimeout(hideTimer.current)
+        hideTimer.current = window.setTimeout(() => setHeaderHovered(false), 160)
+      } : undefined}
     >
-      {showSummary && (
-        <div className="canvas-card-summary nodrag" onClick={(event) => event.stopPropagation()}>
-          <SummaryButton color={color} visible={showIcons} cardId={cardId} />
-        </div>
-      )}
       <div className={collapsed ? 'flex min-w-0 flex-1 items-center' : 'flex shrink-0 items-center'}>
         {collapsed || showIcons
           ? (
               <>
                 <ActionBarButton
-                  icon={<ChevronDown
+                  icon={compact ? <Maximize2 size={14} /> : <ChevronDown
                     size={14}
                     style={{
                       transform: collapsed ? 'rotate(180deg)' : 'rotate(0deg)',
@@ -88,7 +102,7 @@ export const CardActionBar = memo(function CardActionBar({
                     e.stopPropagation()
                     onToggleCollapse()
                   }}
-                  title="折叠/展开"
+                  title={compact ? '展开卡片' : thoughtView ? '收起卡片' : '折叠/展开'}
                 />
                 {collapsed && collapsedTitle
                   ? (
@@ -106,7 +120,12 @@ export const CardActionBar = memo(function CardActionBar({
           : null}
       </div>
 
-      <div className="flex shrink-0 items-center">
+      <div
+        className="flex shrink-0 items-center"
+        onClick={event => {
+          if (compact && connectionMediator.isConnecting()) event.stopPropagation()
+        }}
+      >
         {showIcons
           ? (
               <>
@@ -114,12 +133,16 @@ export const CardActionBar = memo(function CardActionBar({
                   icon={<ArrowUpRight size={14} />}
                   onClick={(e) => {
                     e.stopPropagation()
-                    connectionMediator.start(cardId, 'top')
+                    if (e.detail === 0) connectionMediator.start(cardId, 'top')
                   }}
-                  onPointerDown={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => {
+                    e.stopPropagation()
+                    if (e.button !== 0) return
+                    connectionMediator.start(cardId, 'top', { id: e.pointerId, x: e.clientX, y: e.clientY })
+                  }}
                   title="发起连接"
                 />
-                <ActionBarButton
+                {!compact && <ActionBarButton
                   icon={<PanelRight size={14} />}
                   onClick={(e) => {
                     e.stopPropagation()
@@ -136,8 +159,13 @@ export const CardActionBar = memo(function CardActionBar({
                   }}
                   title={isClipVisual ? '在右侧面板中查看网页' : '在右侧面板中编辑'}
                   aria-label={isClipVisual ? '在右侧面板中查看网页' : '在右侧面板中编辑'}
-                />
-                <OutcomeMenu cardId={cardId} />
+                />}
+                {!compact && <OutcomeMenu cardId={cardId} onOpenChange={setOutcomeOpen} />}
+                {!compact && (
+                  <div className="canvas-card-summary nodrag flex w-[42px]" onClick={(event) => event.stopPropagation()}>
+                    <SummaryButton color={color} visible={showIcons} cardId={cardId} onOpenChange={setSummaryOpen} />
+                  </div>
+                )}
                 <MoreActionsMenu
                   cardId={cardId}
                   color={color}

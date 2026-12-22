@@ -3,6 +3,7 @@ import { Download, ExternalLink, RefreshCw, RotateCcw, Upload } from 'lucide-rea
 import { toast } from 'sonner'
 import { Button } from '../shadcn/button'
 import { SettingGroup } from './SettingPrimitives'
+import { MarkdownImportSettings } from './MarkdownImportSettings'
 import { getBackupCapabilities, type ElectronAPI } from '../../../platform/electronCapabilities'
 import { flushActiveSyncEngine, stopActiveSyncEngine } from '../../../sync/syncEngineRef'
 import { cleanupSubscriptions } from '../../../sync/subscriptionManager'
@@ -354,6 +355,10 @@ export function ExportSettings() {
       </SettingGroup>
 
 
+      <MarkdownImportSettings
+        disabled={!!busyAction}
+        onImportingChange={importing => setBusyAction(importing ? 'markdown-import' : null)}
+      />
       <SettingGroup title="最近的自动备份">
         <div className="flex justify-end py-2">
           <Button variant="ghost" size="sm" onClick={() => void loadRecentBackups()} disabled={!!busyAction || !workspacePath}>

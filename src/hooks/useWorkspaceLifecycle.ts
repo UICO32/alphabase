@@ -74,7 +74,9 @@ export function useWorkspaceLifecycle({
       boardStore.saveBoardData(boardId, boardData)
     }
 
+    // 空画板在加载时就确定视角，避免首个新建或粘贴的节点触发自动适配。
     const viewport = getPersistedBoardViewport(boardData.viewport)
+      ?? (boardData.nodes.length === 0 ? DEFAULT_BOARD_VIEWPORT : undefined)
     viewportRef.current = viewport ?? null
 
     setNodes(() => {

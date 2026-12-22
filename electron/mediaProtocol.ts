@@ -25,6 +25,7 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   bmp: 'image/bmp',
   mp4: 'video/mp4',
   webm: 'video/webm',
+  pdf: 'application/pdf',
 }
 
 export function mediaMimeType(filename: string): string {
@@ -107,6 +108,8 @@ export function registerMediaProtocol(): void {
         'accept-ranges': 'bytes',
         'cache-control': 'public, max-age=31536000, immutable',
         'content-type': mediaMimeType(filename),
+        'x-content-type-options': 'nosniff',
+        ...(filename.endsWith('.bin') ? { 'content-disposition': 'attachment' } : {}),
       }
       if (range === 'invalid') {
         return new Response(null, {

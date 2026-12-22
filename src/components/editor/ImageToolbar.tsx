@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, useCallback, useLayoutEffect } from 'react
 import { createPortal } from 'react-dom'
 import { ToolbarActions } from './image-toolbar/ToolbarActions'
 import { CropOverlay } from './image-toolbar/CropOverlay'
+import { ImageOcrDialog } from '../ui/ImageOcrDialog'
+import { isMediaUrl } from '../../media/mediaUrl'
 
 interface ToolbarPosition {
   top: number
@@ -20,12 +22,14 @@ export function ImageToolbar({ containerRef, editable, theme }: ImageToolbarProp
   const [target, setTarget] = useState<HTMLImageElement | null>(null)
   const [pos, setPos] = useState<ToolbarPosition | null>(null)
   const [cropping, setCropping] = useState(false)
+  const [ocrMedia, setOcrMedia] = useState<string | null>(null)
   const [cropRect, setCropRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
   const toolbarRef = useRef<HTMLDivElement>(null)
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const portalContainerRef = useRef<HTMLDivElement | null>(null)
 
   const surface = { isDark: theme === 'dark' }
+  const canRecognize = Boolean(window.electronAPI?.ocr && isMediaUrl(target?.src))
 
   // 创建 portal 容器
   useEffect(() => {
@@ -70,7 +74,7 @@ export function ImageToolbar({ containerRef, editable, theme }: ImageToolbarProp
 
     const imgRect = target.getBoundingClientRect()
     const toolbarHeight = 36
-    const toolbarWidth = 100
+    const toolbarWidth = canRecognize ? 124 : 100
 
     let top = imgRect.top - toolbarHeight - 8
     let left = imgRect.right - toolbarWidth
@@ -86,7 +90,7 @@ export function ImageToolbar({ containerRef, editable, theme }: ImageToolbarProp
     }
 
     setPos({ top, left, side: top < imgRect.top ? 'top' : 'bottom' })
-  }, [target, containerRef])
+  }, [target, containerRef, canRecognize])
 
   useEffect(() => {
     const el = containerRef.current
@@ -200,6 +204,9 @@ export function ImageToolbar({ containerRef, editable, theme }: ImageToolbarProp
     setCropRect(null)
   }, [])
 
+  if (ocrMedia) {
+    return <ImageOcrDialog media={ocrMedia} onClose={() => { setOcrMedia(null); setTarget(null) }} />
+  }
   if (!target || !pos || !portalContainerRef.current) return null
 
   const toolbarContent = (
@@ -218,6 +225,7 @@ export function ImageToolbar({ containerRef, editable, theme }: ImageToolbarProp
           onCopy={handleCopy}
           onDownload={handleDownload}
           onCrop={handleStartCrop}
+          onRecognize={canRecognize ? () => setOcrMedia(target.src) : undefined}
           surface={surface}
           cropping={cropping}
           toolbarRef={toolbarRef}

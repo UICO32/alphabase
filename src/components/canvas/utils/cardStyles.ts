@@ -23,12 +23,9 @@ export function getAnnotationColors(color: CardColor | undefined, darkMode: bool
   return { backgroundColor, color: blackContrast >= whiteContrast ? '#000' : '#fff' }
 }
 
-export function getCardTextColor(color: CardColor | undefined, isDarkMode: boolean): string {
+export function getCardTextColor(color: CardColor | undefined, isDarkMode: boolean, light = false): string {
   const c = CARD_COLORS[color ?? 'white'] ?? CARD_COLORS.white
-  return isDarkMode ? c.textDark : c.textLight
-}
-
-export function getCardMutedTextColor(color: CardColor | undefined, isDarkMode: boolean): string {
-  const c = CARD_COLORS[color ?? 'white'] ?? CARD_COLORS.white
-  return isDarkMode ? c.mutedDark : c.mutedLight
+  const text = isDarkMode ? c.textDark : c.textLight
+  if (!light || c === CARD_COLORS.white) return text
+  return `color-mix(in srgb, ${getCardStroke(color, isDarkMode)} ${isDarkMode ? 72 : 52}%, ${text})`
 }

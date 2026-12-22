@@ -1,38 +1,22 @@
 import { ipcMain, BrowserWindow, app } from 'electron'
 import { join } from 'path'
-import { existsSync, mkdirSync, renameSync, unlinkSync, createWriteStream } from 'fs'
-import { pipeline } from 'node:stream/promises'
 import { isRegisteredWorkspaceRoot } from '../workspacePaths'
-import { MODEL_FILES, present, protectModel } from './modelFiles'
+import { MODEL_FILES, present } from './modelFiles'
 
-const [MODEL_FILENAME, MODEL_DATA_FILENAME, TOKENIZER_FILENAME] = MODEL_FILES
-
-function getEmbeddingDir(): string {
-  return join(app.getPath('userData'), 'embedding')
+function getBundledModelDir(): string {
+  return app.isPackaged
+    ? join(process.resourcesPath, 'models', 'tiny-embed-27m')
+    : join(app.getAppPath(), 'resources', 'models', 'tiny-embed-27m')
 }
 
-function hasDownloadedModel(): boolean {
-  const dir = getEmbeddingDir()
+function hasBundledModel(): boolean {
+  const dir = getBundledModelDir()
   return MODEL_FILES.every(filename => present(join(dir, filename)))
-}
-
-const MODEL_DOWNLOAD_URLS: Record<string, string> = {
-  model: 'https://www.modelscope.cn/models/jinaai/jina-embeddings-v5-text-nano-retrieval/resolve/master/onnx/model_q4f16.onnx',
-  modelData: 'https://www.modelscope.cn/models/jinaai/jina-embeddings-v5-text-nano-retrieval/resolve/master/onnx/model_q4f16.onnx_data',
-  tokenizer: 'https://www.modelscope.cn/models/jinaai/jina-embeddings-v5-text-nano-retrieval/resolve/master/tokenizer.json',
-}
-
-// File sizes (approximate) for weighted progress reporting
-const FILE_WEIGHTS: Record<string, number> = {
-  model: 30,      // ~30MB
-  modelData: 60,  // ~120MB
-  tokenizer: 10,  // ~0.5MB
 }
 
 let service: import('./EmbeddingService').EmbeddingService | null = null
 let currentWorkspacePath = ''
 let registered = false
-let downloadAbortController: AbortController | null = null
 
 async function getService() {
   if (!service) {
@@ -50,16 +34,15 @@ export function registerEmbeddingIPC(): void {
   if (registered) return
   registered = true
 
+  ipcMain.handle('embedding:suggestTags', (_event, path: string, ids: string[], tags: Record<string, string[]>) =>
+    service && path === currentWorkspacePath && isRegisteredWorkspaceRoot(path)
+      ? service.suggestTags(path, ids, tags) : {})
+
   ipcMain.handle('embedding:init', async (_event, workspacePath: string) => {
     try {
       currentWorkspacePath = workspacePath
-      if (isRegisteredWorkspaceRoot(workspacePath)) {
-        const protection = protectModel(app.getPath('userData'), workspacePath)
-          .catch(error => console.warn('[embedding] 模型副本检查失败', error))
-        if (!hasDownloadedModel()) await protection
-      }
       const svc = await getService()
-      const result = await svc.init(workspacePath, getEmbeddingDir())
+      const result = await svc.init(workspacePath, getBundledModelDir())
       console.log('[embedding] init:', result)
       return result
     } catch (err: any) {
@@ -90,6 +73,12 @@ export function registerEmbeddingIPC(): void {
     }
   })
 
+  ipcMain.handle('embedding:indexCards', (_event, path: string, ids: string[]) => {
+    if (!service || currentWorkspacePath !== path || !Array.isArray(ids) || ids.length > 64 ||
+        ids.some(id => typeof id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(id))) throw new Error('Invalid card batch')
+    return service.indexCards(path, ids)
+  })
+
   ipcMain.handle('embedding:indexCard', async (_event, cardId: string) => {
     if (!service) return { error: 'Service not initialized' }
     try {
@@ -106,7 +95,7 @@ export function registerEmbeddingIPC(): void {
     }
     try {
       const svc = await getService()
-      return await svc.init(currentWorkspacePath, getEmbeddingDir())
+      return await svc.init(currentWorkspacePath, getBundledModelDir())
     } catch (err: any) {
       return { modelLoaded: false, storeLoaded: false, docCount: 0, totalCards: 0, error: err.message }
     }
@@ -159,13 +148,12 @@ export function registerEmbeddingIPC(): void {
 
   ipcMain.handle('embedding:getStatus', async () => {
     if (!service) {
-      const modelAvailable = hasDownloadedModel()
       return {
         initialized: false,
-        modelAvailable,
+        modelAvailable: hasBundledModel(),
         indexing: false,
         docCount: 0,
-        modelDir: getEmbeddingDir(),
+        modelDir: getBundledModelDir(),
         initializationError: null,
       }
     }
@@ -174,7 +162,7 @@ export function registerEmbeddingIPC(): void {
 
   ipcMain.handle('embedding:checkModel', async () => {
     if (!service) {
-      return { available: hasDownloadedModel() }
+      return { available: hasBundledModel() }
     }
     return { available: service.isModelAvailable() }
   })
@@ -183,137 +171,9 @@ export function registerEmbeddingIPC(): void {
     service?.setThreshold(value)
     return { success: true }
   })
-
-  // --- Model download IPC handlers ---
-
-  ipcMain.handle('embedding:downloadModel', async () => {
-    if (downloadAbortController) {
-      return { error: 'Download already in progress' }
-    }
-
-    const dir = getEmbeddingDir()
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-
-    downloadAbortController = new AbortController()
-    const { signal } = downloadAbortController
-
-    const files = [
-      { key: 'model', url: MODEL_DOWNLOAD_URLS.model, filename: MODEL_FILENAME, weight: FILE_WEIGHTS.model },
-      { key: 'modelData', url: MODEL_DOWNLOAD_URLS.modelData, filename: MODEL_DATA_FILENAME, weight: FILE_WEIGHTS.modelData },
-      { key: 'tokenizer', url: MODEL_DOWNLOAD_URLS.tokenizer, filename: TOKENIZER_FILENAME, weight: FILE_WEIGHTS.tokenizer },
-    ]
-
-    const totalWeight = files.reduce((s, f) => s + f.weight, 0)
-    let completedWeight = 0
-
-    try {
-      for (const file of files) {
-        const destPath = join(dir, file.filename)
-        const tmpPath = destPath + '.tmp'
-
-        if (present(destPath)) {
-          completedWeight += file.weight
-          continue
-        }
-
-        const response = await fetch(file.url, { signal })
-        if (!response.ok) {
-          throw new Error(`Download failed: HTTP ${response.status} for ${file.filename}`)
-        }
-
-        const contentLength = Number(response.headers.get('content-length') || '0')
-        let downloadedBytes = 0
-
-        const reader = response.body?.getReader()
-        if (!reader) throw new Error(`No response body for ${file.filename}`)
-
-        async function* chunks() {
-          if (!reader) return
-          while (true) {
-            const { done, value } = await reader.read()
-            if (done) break
-            yield value
-            downloadedBytes += value.length
-
-            const fileProgress = contentLength > 0 ? downloadedBytes / contentLength : 0
-            const overallProgress = (completedWeight + file.weight * fileProgress) / totalWeight
-            const win = getMainWindow()
-            win?.webContents.send('embedding:download-progress', {
-              progress: Math.round(overallProgress * 100),
-              currentFile: file.filename,
-            })
-          }
-        }
-        try {
-          await pipeline(chunks(), createWriteStream(tmpPath), { signal })
-        } finally {
-          reader.releaseLock()
-        }
-        if (!downloadedBytes || (contentLength && !response.headers.get('content-encoding') && downloadedBytes !== contentLength)) {
-          throw new Error(`模型文件下载不完整：${file.filename}`)
-        }
-        renameSync(tmpPath, destPath)
-        completedWeight += file.weight
-      }
-
-      const allExist = hasDownloadedModel()
-      if (!allExist) {
-        throw new Error('Download verification failed: some files missing')
-      }
-
-      if (currentWorkspacePath && isRegisteredWorkspaceRoot(currentWorkspacePath)) {
-        await protectModel(app.getPath('userData'), currentWorkspacePath, true)
-      }
-      if (service && currentWorkspacePath) {
-        try {
-          await service.init(currentWorkspacePath, getEmbeddingDir())
-        } catch (err: any) {
-          console.warn('[embedding] re-init after download failed:', err.message)
-        }
-      }
-
-      const win = getMainWindow()
-      win?.webContents.send('embedding:download-complete', { success: true })
-      return { success: true }
-    } catch (err: any) {
-      for (const file of files) {
-        const tmpPath = join(dir, file.filename + '.tmp')
-        try { if (existsSync(tmpPath)) unlinkSync(tmpPath) } catch { /* ignore */ }
-      }
-
-      const isCancelled = err.name === 'AbortError'
-      const win = getMainWindow()
-      win?.webContents.send('embedding:download-error', {
-        message: isCancelled ? 'Download cancelled' : err.message,
-        cancelled: isCancelled,
-      })
-      return { error: isCancelled ? 'CANCELLED' : err.message }
-    } finally {
-      downloadAbortController = null
-    }
-  })
-
-  ipcMain.handle('embedding:cancelDownload', async () => {
-    if (downloadAbortController) {
-      downloadAbortController.abort()
-      downloadAbortController = null
-    }
-    return { cancelled: true }
-  })
-
-  ipcMain.handle('embedding:getDownloadConfig', async () => {
-    return {
-      configured: Object.keys(MODEL_DOWNLOAD_URLS).length > 0,
-      modelDir: getEmbeddingDir(),
-    }
-  })
 }
 
 export async function disposeEmbeddingService(): Promise<void> {
-  if (downloadAbortController) {
-    downloadAbortController.abort()
-    downloadAbortController = null
-  }
   if (service) await service.dispose()
   service = null
   currentWorkspacePath = ''

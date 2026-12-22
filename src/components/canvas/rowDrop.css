@@ -1,0 +1,36 @@
+.react-flow__node[data-row-side] {
+  transition: translate 130ms ease-out;
+  translate: 8px 0;
+}
+.react-flow__node[data-row-side="right"] { translate: -8px 0; }
+.react-flow__node[data-row-side]::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  top: 5%;
+  height: 90%;
+  width: 4px;
+  border-radius: 8px;
+  left: -10px;
+  background: var(--brand, #4285ef);
+  opacity: .45;
+}
+.react-flow__node[data-row-side="right"]::after { left: calc(100% + 6px); }
+.react-flow__node[data-row-ready]::after {
+  opacity: 1;
+  box-shadow: 0 0 0 4px #4285ef22;
+}
+.react-flow__node[data-row-ready]::before {
+  content: "松开并列";
+  position: absolute;
+  pointer-events: none;
+  top: -34px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: #242527;
+  color: white;
+  font-size: 13px;
+  white-space: nowrap;
+}

@@ -1,4 +1,4 @@
-import DOMPurify from 'dompurify'
+import { sanitizePreviewHTML } from '../../../converters/previewSanitizer'
 
 interface CardPreviewInput {
   content?: string
@@ -10,8 +10,6 @@ export interface CardPreviewSemantics {
   title: string | null
   bodyHTML: string
 }
-
-const ALLOWED_PREVIEW_URI = /^(?:(?:hepta-media|https?|mailto|tel|data):|[^a-zA-Z]|[^a-zA-Z]javascript:)/i
 
 function normalizeVisibleText(value: string): string {
   return value.replace(/\s+/g, ' ').trim()
@@ -80,10 +78,7 @@ export function buildCardPreviewSemantics({
   previewHTML = '',
 }: CardPreviewInput): CardPreviewSemantics {
   const title = extractExplicitTitle(content)
-  const sanitizedHTML = DOMPurify.sanitize(previewHTML, {
-    ALLOWED_URI_REGEXP: ALLOWED_PREVIEW_URI,
-    ADD_URI_SAFE_ATTR: ['type'],
-  })
+  const sanitizedHTML = sanitizePreviewHTML(previewHTML)
 
   if (!title || !sanitizedHTML) {
     return { title, bodyHTML: sanitizedHTML }

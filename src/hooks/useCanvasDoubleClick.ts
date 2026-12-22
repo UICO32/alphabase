@@ -2,6 +2,7 @@ import { useCallback, useRef } from 'react'
 import { type Node } from '@xyflow/react'
 import { useCardStore } from '../stores/cardStore'
 import { useViewStore } from '../stores/viewStore'
+import { useLibraryStore } from '../stores/libraryStore'
 import { DEFAULT_CARD_WIDTH, DEFAULT_CARD_HEIGHT, DEFAULT_CARD_CONTENT } from '../types/card'
 
 interface UseCanvasDoubleClickOptions {
@@ -23,6 +24,7 @@ export function useCanvasDoubleClick({ setNodes, reactFlowInstance, snapshotNow 
   }, [])
 
   const handleDoubleClick = useCallback((event: React.MouseEvent) => {
+    if (useLibraryStore.getState().isZoomPreviewVisible) return
     // Either click of the dblclick landed on a card/frame — ignore
     if (lastClickOnNode.current || (event.target as HTMLElement).closest(nodeSelector)) return
 
@@ -41,6 +43,7 @@ export function useCanvasDoubleClick({ setNodes, reactFlowInstance, snapshotNow 
 
     addCard({
       id: cardId,
+      boardOnly: true,
       content: DEFAULT_CARD_CONTENT,
       color,
       createdAt: Date.now(),
@@ -51,11 +54,11 @@ export function useCanvasDoubleClick({ setNodes, reactFlowInstance, snapshotNow 
       {
         id: cardId,
         type: 'card',
-        position,
+        position: { x: position.x - 16, y: position.y - 45 },
         // 首次测量前 React Flow 会隐藏尺寸未知的节点，隐藏时 focus() 无效。
         initialWidth: DEFAULT_CARD_WIDTH,
         initialHeight: DEFAULT_CARD_HEIGHT,
-        data: { cardId, color, width: DEFAULT_CARD_WIDTH, height: DEFAULT_CARD_HEIGHT },
+        data: { cardId, color, width: DEFAULT_CARD_WIDTH, thought: 'auto' },
       },
     ])
 

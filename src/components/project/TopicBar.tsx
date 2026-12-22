@@ -43,7 +43,7 @@ function extractText(content: string | undefined): string {
  * - 主题画布：常驻条 = 问题 chips 并排（浅色底、单击切换、双击编辑、hover 删除、末尾 ＋ 添加），右侧 ★N + 展开
  * - 展开面板：当前问题的成果横排（无描边窄卡），点击定位不关闭面板
  */
-export function TopicBar() {
+export function TopicBar({ topInset = 0 }: { topInset?: number }) {
   const boards = useBoardStore((s) => s.boards)
   const activeBoardId = useBoardStore((s) => s.activeBoardId)
   const boardData = useBoardStore((s) => s.boardData)
@@ -166,7 +166,7 @@ export function TopicBar() {
     'h-7 rounded-md border border-line-default bg-surface-input px-2 text-xs text-fg-primary outline-none placeholder:text-fg-tertiary focus-visible:ring-2 focus-visible:ring-line-focus'
 
   return (
-    <div ref={barRef} className="absolute z-40" style={{ top: 12, left: sideLeft + 12 }}>
+    <div ref={barRef} className="absolute z-40" style={{ top: topInset + 12, left: sideLeft + 12 }}>
       {/* ── 图标按钮：浮层的左上角锚点（收起时仅此可见） ── */}
       <button
         type="button"

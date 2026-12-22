@@ -6,6 +6,7 @@ export interface SearchResult {
   cardId: string
   score: number
   modality: string
+  matches?: Array<{ blockId: string; text: string; score: number }>
 }
 
 export interface IndexAllResult {
@@ -46,6 +47,7 @@ export interface EmbeddingState {
   emptyCount: number
   failedCount: number
   lastIndexedAt: string | null
+  vectorRevision: number
   modelAvailable: boolean
   modelDir: string
   indexError: string | null
@@ -56,13 +58,12 @@ export interface EmbeddingState {
   threshold: number
   clusterResult: ClusterResult | null
 
-  // Download state
-  downloading: boolean
-  downloadProgress: number
-  downloadCurrentFile: string
-
   init: (workspacePath: string) => Promise<void>
-  initAndEnsureIndexed: (workspacePath: string, timeoutMs?: number) => Promise<void>
+  initAndEnsureIndexed: (
+    workspacePath: string,
+    timeoutMs?: number,
+    options?: { deferIndexing?: boolean },
+  ) => Promise<void>
   retryModelInitialization: () => Promise<void>
   startIndexing: () => Promise<void>
   cancelIndexing: () => Promise<void>
@@ -71,15 +72,12 @@ export interface EmbeddingState {
   removeVector: (cardId: string) => Promise<ElectronCapabilitiesResult<void>>
   cluster: (minClusterSize?: number, clusterThreshold?: number) => Promise<ClusterResult | null>
   searchRelated: (cardId: string, topK?: number) => Promise<void>
-  searchByText: (query: string, topK?: number) => Promise<void>
+  searchByText: (query: string, topK?: number, workspacePath?: string) => Promise<SearchResult[]>
   previewRelatedForDrag: (cardId: string, candidateCardIds: string[], topK?: number) => Promise<void>
   clearDragRelated: () => void
   clearResults: () => void
   setThreshold: (value: number) => Promise<void>
   checkStatus: () => Promise<void>
-  downloadModel: () => Promise<void>
-  cancelDownload: () => Promise<void>
-  checkDownloadConfig: () => Promise<{ configured: boolean; modelDir: string }>
 }
 
 // Module-level debounce state for incremental indexing. Kept outside the
@@ -89,12 +87,15 @@ const pendingIndexCardIds = new Set<string>()
 const pendingIndexRetryCounts = new Map<string, number>()
 let isFlushing = false
 let dragRelatedRequestId = 0
+let deferredIndexTimer: ReturnType<typeof setTimeout> | null = null
 const MAX_INCREMENTAL_RETRIES = 3
 const INCREMENTAL_RETRY_DELAY = 1000
 
 export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
   let workspaceVersion = 0
+  let readyWorkspacePath: string | undefined
   let clusterRequest = 0
+  let relatedSearchRequest = 0
   let removalTimer: ReturnType<typeof setTimeout> | undefined
   const getEmbedding = () => {
     const capabilities = getElectronCapabilities()
@@ -126,13 +127,29 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
     set({ indexError: 'model-timeout' })
     return false
   }
+  const scheduleDeferredIndexing = () => {
+    if (deferredIndexTimer) clearTimeout(deferredIndexTimer)
+    const version = workspaceVersion
+    deferredIndexTimer = setTimeout(() => {
+      deferredIndexTimer = null
+      if (version !== workspaceVersion) return
+      void (async () => {
+        const ready = await waitForModelReady()
+        if (ready && version === workspaceVersion) await get().startIndexing()
+      })()
+    }, 5000)
+  }
   // Flush all pending incremental index cards, then re-cluster so the 3D
   // view picks up the new vectors. If the model isn't ready yet, the ids
   // are put back into pending for the next flush to retry.
   const flushPendingIndex = async () => {
-    if (isFlushing) return
-    isFlushing = true
     indexDebounceTimer = null
+    if (isFlushing) {
+      schedulePendingIndexFlush(500)
+      return
+    }
+    const version = workspaceVersion
+    isFlushing = true
     const ids = [...pendingIndexCardIds]
     pendingIndexCardIds.clear()
     if (ids.length === 0) { isFlushing = false; return }
@@ -145,6 +162,7 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
         return
       }
       const status = await embedding.getStatus()
+      if (version !== workspaceVersion) return
       if (!status.initialized) {
         // Model not ready yet — retain work and retry while initialization is in progress.
         for (const id of ids) pendingIndexCardIds.add(id)
@@ -155,13 +173,22 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
       }
 
       let anyChange = false
-      for (const id of ids) {
+      let batch: Array<{ success: boolean; changed?: boolean; error?: string }> = []
+      for (const [offset, id] of ids.entries()) {
+        if (version !== workspaceVersion) return
         try {
-          const result = await embedding.indexCard(id)
+          if (!batch.length && embedding.indexCards && readyWorkspacePath && ids.length > 1) {
+            const chunk = ids.slice(offset, offset + 64)
+            batch = await embedding.indexCards(readyWorkspacePath, chunk)
+              .catch(error => chunk.map(() => ({ success: false, error: String(error) })))
+          }
+          const result = batch.shift() ?? await embedding.indexCard(id)
+          if (version !== workspaceVersion) return
           if (!result.success) throw new Error(result.error || 'index-card-failed')
           pendingIndexRetryCounts.delete(id)
           if (result.changed) anyChange = true
         } catch (error) {
+          if (version !== workspaceVersion) return
           const attempts = (pendingIndexRetryCounts.get(id) ?? 0) + 1
           pendingIndexRetryCounts.set(id, attempts)
           if (attempts <= MAX_INCREMENTAL_RETRIES) {
@@ -174,6 +201,9 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
         }
       }
       if (anyChange) {
+        const updated = await embedding.getStatus()
+        if (version !== workspaceVersion) return
+        set(state => ({ vectorRevision: state.vectorRevision + 1, cardCount: updated.docCount, indexed: updated.docCount > 0 }))
         await get().cluster()
       }
     } catch (err) {
@@ -197,6 +227,7 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
   emptyCount: 0,
   failedCount: 0,
   lastIndexedAt: null,
+  vectorRevision: 0,
   modelAvailable: false,
   modelDir: '',
   indexError: null,
@@ -207,20 +238,29 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
   threshold: 0.45,
   clusterResult: null,
 
-  downloading: false,
-  downloadProgress: 0,
-  downloadCurrentFile: '',
-
   init: async (workspacePath: string) => {
-    ++workspaceVersion
+    if (readyWorkspacePath === workspacePath && get().storeLoaded) return
+    const version = ++workspaceVersion
+    if (deferredIndexTimer) {
+      clearTimeout(deferredIndexTimer)
+      deferredIndexTimer = null
+    }
+    if (readyWorkspacePath && readyWorkspacePath !== workspacePath) {
+      pendingIndexCardIds.clear()
+      pendingIndexRetryCounts.clear()
+    }
+    readyWorkspacePath = undefined
     ++clusterRequest
+    ++relatedSearchRequest
     clearTimeout(removalTimer)
-    set({ clusterResult: null })
+    set({ clusterResult: null, searchResults: [], searchScores: {}, searching: false })
     const embedding = getEmbedding()
     if (!embedding) return
     try {
       const result = await embedding.init(workspacePath)
-      set({
+      if (version !== workspaceVersion) return
+      readyWorkspacePath = workspacePath
+      set(state => ({
         initialized: result.storeLoaded,
         modelLoaded: result.modelLoaded,
         storeLoaded: result.storeLoaded,
@@ -228,16 +268,22 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
         cardCount: result.docCount,
         totalCards: result.totalCards ?? result.docCount,
         indexed: result.storeLoaded && result.docCount > 0,
+        vectorRevision: state.vectorRevision + 1,
         modelDir: '',
         indexError: null,
-      })
+      }))
     } catch (err: any) {
+      if (version !== workspaceVersion) return
       console.error('[embeddingStore] init failed:', err.message)
       set({ initialized: false, indexError: 'init-failed' })
     }
   },
 
-  initAndEnsureIndexed: async (workspacePath: string, timeoutMs = 30000) => {
+  initAndEnsureIndexed: async (
+    workspacePath: string,
+    timeoutMs = 30000,
+    options: { deferIndexing?: boolean } = {},
+  ) => {
     await get().init(workspacePath)
 
     const embedding = getEmbedding()
@@ -269,7 +315,8 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
         }
         if (status.initialized) {
           set({ indexError: null })
-          await get().startIndexing()
+          if (options.deferIndexing) scheduleDeferredIndexing()
+          else await get().startIndexing()
           return
         }
       } catch (error) {
@@ -326,7 +373,7 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
     }
 
     const offComplete = embedding.onComplete((data) => {
-      set({
+      set(state => ({
         indexing: false,
         indexed: true,
         cardCount: data.indexedCount ?? data.newIndexed,
@@ -334,8 +381,9 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
         emptyCount: data.empty ?? 0,
         failedCount: data.failed ?? 0,
         lastIndexedAt: new Date().toISOString(),
+        vectorRevision: state.vectorRevision + 1,
         indexError: (data.failed ?? 0) > 0 ? 'partial-index-failure' : null,
-      })
+      }))
       schedulePendingIndexFlush(0)
       cleanup()
     })
@@ -368,9 +416,13 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
   indexCard: async (cardId: string) => {
     const capabilities = getElectronCapabilities()
     if (!capabilities.ok) return capabilities
+    const version = workspaceVersion
     try {
       const result = await capabilities.value.embedding.indexCard(cardId)
       if (!result.success) return { ok: false, reason: 'ipc-error', error: result.error }
+      if (result.changed && version === workspaceVersion) {
+        set(state => ({ vectorRevision: state.vectorRevision + 1 }))
+      }
       return { ok: true, value: result.indexed ?? false }
     } catch (error) {
       return { ok: false, reason: 'ipc-error', error }
@@ -398,34 +450,34 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
   },
 
   searchRelated: async (cardId: string, topK = 20) => {
+    const request = ++relatedSearchRequest
     set({ searching: true, searchResults: [], searchScores: {} })
     try {
       const embedding = getEmbedding()
       if (!embedding) throw new Error('unavailable')
       const { results } = await embedding.search(cardId, topK)
+      if (request !== relatedSearchRequest) return
       const scores: Record<string, number> = {}
       for (const r of (results || [])) {
         scores[r.cardId] = r.score
       }
       set({ searchResults: results || [], searchScores: scores, searching: false })
     } catch {
+      if (request !== relatedSearchRequest) return
       set({ searchResults: [], searchScores: {}, searching: false })
     }
   },
 
-  searchByText: async (query: string, topK = 20) => {
-    set({ searching: true, searchResults: [], searchScores: {} })
+  searchByText: async (query: string, topK = 20, workspacePath) => {
+    const version = workspaceVersion
+    if (workspacePath && workspacePath !== readyWorkspacePath) return []
     try {
       const embedding = getEmbedding()
-      if (!embedding) throw new Error('unavailable')
+      if (!embedding) return []
       const { results } = await embedding.searchByText(query, topK)
-      const scores: Record<string, number> = {}
-      for (const r of (results || [])) {
-        scores[r.cardId] = r.score
-      }
-      set({ searchResults: results || [], searchScores: scores, searching: false })
+      return version === workspaceVersion ? results || [] : []
     } catch {
-      set({ searchResults: [], searchScores: {}, searching: false })
+      return []
     }
   },
 
@@ -463,7 +515,10 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
     set({ dragRelatedScores: {} })
   },
 
-  clearResults: () => set({ searchResults: [], searchScores: {}, searching: false }),
+  clearResults: () => {
+    ++relatedSearchRequest
+    set({ searchResults: [], searchScores: {}, searching: false })
+  },
 
   setThreshold: async (value: number) => {
     set({ threshold: value })
@@ -511,6 +566,7 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
       if (result.error) throw new Error(result.error)
       // 未建索引的空白卡没有向量，取消新卡时无需扫描目录或重算全库。
       if (result.success && version === workspaceVersion) {
+        set(state => ({ vectorRevision: state.vectorRevision + 1 }))
         ++clusterRequest
         clearTimeout(removalTimer)
         removalTimer = setTimeout(() => { void get().cluster() }, 150)
@@ -521,66 +577,6 @@ export const embeddingStore = createStore<EmbeddingState>()((set, get) => {
     }
   },
 
-  downloadModel: async () => {
-    const embedding = getEmbedding()
-    if (!embedding) return
-    set({ downloading: true, downloadProgress: 0, downloadCurrentFile: '', indexError: null })
-
-    const offProgress = embedding.onDownloadProgress((data) => {
-      set({ downloadProgress: data.progress, downloadCurrentFile: data.currentFile })
-    })
-
-    let cleanedUp = false
-    const cleanup = () => {
-      if (cleanedUp) return
-      cleanedUp = true
-      offProgress()
-      offComplete()
-      offError()
-    }
-
-    const offComplete = embedding.onDownloadComplete((data) => {
-      set({ downloading: false, modelAvailable: data.success, downloadProgress: 100 })
-    })
-
-    const offError = embedding.onDownloadError((data) => {
-      console.error('[embeddingStore] download error:', data.message)
-      set({ downloading: false, downloadProgress: 0 })
-      cleanup()
-    })
-
-    try {
-      const result = await embedding.downloadModel()
-      if (result.error) {
-        console.error('[embeddingStore] downloadModel error:', result.error)
-        set({ downloading: false, downloadProgress: 0, indexError: result.error })
-        cleanup()
-        return
-      }
-
-      set({ downloading: false, modelAvailable: true, downloadProgress: 100 })
-      const ready = await waitForModelReady()
-      cleanup()
-      if (ready) await get().startIndexing()
-    } catch (error) {
-      console.error('[embeddingStore] downloadModel failed:', error)
-      set({ downloading: false, downloadProgress: 0, indexError: 'model-download-failed' })
-      cleanup()
-    }
-  },
-
-  cancelDownload: async () => {
-    const embedding = getEmbedding()
-    if (embedding) await embedding.cancelDownload()
-    set({ downloading: false, downloadProgress: 0 })
-  },
-
-  checkDownloadConfig: async () => {
-    const embedding = getEmbedding()
-    return embedding
-      ? await embedding.getDownloadConfig()
-      : { configured: false, modelDir: '' }
-  },
   }
 })
 

@@ -1,0 +1,4 @@
+tiny-embed-27m
+Source: https://huggingface.co/dynasty-ai/tiny-embed-27m (Apache-2.0)
+Changes: exported to ONNX and quantized (per-column int8 weights, per-token uint8 activations) for local CPU inference.
+Tokenizer: vocab.txt from the original model.

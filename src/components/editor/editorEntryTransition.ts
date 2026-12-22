@@ -30,7 +30,3 @@ export function editorEntryReducer(state: EditorEntryState, action: EditorEntryA
   }
   return state
 }
-
-export function shouldRevealEditorImmediately(prefersReducedMotion: boolean) {
-  return prefersReducedMotion
-}

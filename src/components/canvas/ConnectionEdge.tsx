@@ -50,8 +50,12 @@ function ConnectionEdge({
           <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--brand)" />
         </marker>
       </defs>
+      {selected && (
+        <path d={edgePath} fill="none" stroke="var(--line-focus)" strokeWidth={10} pointerEvents="none" />
+      )}
       <BaseEdge
         path={edgePath}
+        interactionWidth={18}
         markerEnd={selected ? 'url(#edge-arrow-selected)' : 'url(#edge-arrow)'}
         className={`edge-default${selected ? ' edge-selected' : ''}`}
         style={{
@@ -59,16 +63,6 @@ function ConnectionEdge({
           stroke: selected ? 'var(--brand)' : 'var(--fg-tertiary)',
           strokeWidth: selected ? 2.5 : 2,
           strokeDasharray: selected ? '6 4' : undefined,
-          cursor: 'pointer',
-        }}
-      />
-      <BaseEdge
-        path={edgePath}
-        style={{
-          stroke: selected ? 'var(--line-focus)' : 'transparent',
-          strokeWidth: selected ? 10 : 28,
-          fill: 'none',
-          pointerEvents: 'stroke',
           cursor: 'pointer',
         }}
       />

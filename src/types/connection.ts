@@ -4,3 +4,7 @@ export interface ConnectionData {
   sourceHandle?: string
   targetHandle?: string
 }
+
+export interface ConnectionEdgeData {
+  anchorsLocked?: true
+}

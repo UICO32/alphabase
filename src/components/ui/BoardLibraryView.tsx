@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react'
+import { libraryPage, libraryTile, libraryTitle, libraryMeta } from './libraryStyles'
 import { useViewStore } from '../../stores/viewStore'
 import { useBoardStore } from '../../stores/boardStore'
 import { useCardStore } from '../../stores/cardStore'
@@ -188,10 +189,10 @@ export function BoardLibraryView() {
   }, [boards, boardData])
 
   return (
-    <div className="w-full h-full overflow-y-auto bg-surface-panel">
-      <div className="max-w-3xl mx-auto p-6">
+    <div className="library-surface w-full h-full overflow-y-auto bg-surface-panel/50">
+      <div className={`${libraryPage} pt-4 pb-6`}>
         <h1 className="text-xl font-semibold text-fg-primary mb-3">画板库</h1>
-        <div className="mb-6">
+        <div className="mb-4">
           <SearchInput
             value={searchQuery}
             onChange={setSearchQuery}
@@ -205,7 +206,7 @@ export function BoardLibraryView() {
             text={searchQuery ? '未找到匹配的画板' : '暂无画板'}
           />
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,248px),1fr))] gap-3">
             {filteredBoards.map((board) => {
               const preview = boardPreviews[board.id] ?? { cardCount: 0, nodes: [], edges: [] }
               const isActive = board.id === activeBoardId
@@ -213,7 +214,7 @@ export function BoardLibraryView() {
                 <div
                   key={board.id}
                   onClick={() => handleBoardClick(board.id)}
-                  className={`group relative cursor-pointer rounded-lg bg-surface-card border border-line-default p-3 transition-all duration-200 hover:-translate-y-0.5 hover:border-line-hover active:translate-y-0 ${isActive ? 'border-line-hover bg-surface-card-active' : ''}`}
+                  className={`${libraryTile} hover:-translate-y-0.5 hover:border-line-hover active:translate-y-0 ${isActive ? 'border-line-hover bg-surface-card-active' : ''}`}
                 >
                   <div className="aspect-[4/3] w-full overflow-hidden rounded-md">
                     <BoardMiniMap
@@ -226,8 +227,8 @@ export function BoardLibraryView() {
 
                   <div className="mt-3 flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-fg-primary">{board.name}</div>
-                      <div className="mt-1 text-[11px] text-fg-tertiary">
+                      <div className={`truncate ${libraryTitle}`}>{board.name}</div>
+                      <div className={`mt-1 ${libraryMeta}`}>
                         {new Date(board.updatedAt).toLocaleDateString('zh-CN')}
                       </div>
                     </div>

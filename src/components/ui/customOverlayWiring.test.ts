@@ -5,9 +5,8 @@ const read = (path: string) => readFileSync(`${process.cwd()}/${path}`, 'utf8')
 
 describe('custom overlay wiring', () => {
   it.each([
-    'src/components/canvas/card/SummaryFormatMenu.tsx',
-    'src/components/canvas/card/BoardSubmenu.tsx',
-    'src/components/canvas/AlignmentToolbar.tsx',
+  'src/components/canvas/card/SummaryFormatMenu.tsx',
+  'src/components/canvas/AlignmentToolbar.tsx',
     'src/components/editor/ImageToolbar.tsx',
     'src/components/canvas/FrameNode.tsx',
   ])('%s keeps its portal while adopting shared overlay motion', (path) => {
@@ -18,9 +17,8 @@ describe('custom overlay wiring', () => {
   })
 
   it('keeps command behavior and placement seams intact', () => {
-    expect(read('src/components/canvas/card/SummaryFormatMenu.tsx')).toContain('handleSelect(opt.format)')
-    expect(read('src/components/canvas/card/BoardSubmenu.tsx')).toContain('onSelect(board.id)')
-    expect(read('src/components/canvas/AlignmentToolbar.tsx')).toContain('handleClick(item.mode)')
+  expect(read('src/components/canvas/card/SummaryFormatMenu.tsx')).toContain('handleSelect(opt.format)')
+  expect(read('src/components/canvas/AlignmentToolbar.tsx')).toContain('handleClick(item.mode)')
     expect(read('src/components/canvas/FrameNode.tsx')).toContain('handleLayoutChange(option.value)')
   })
 

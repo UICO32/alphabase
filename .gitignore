@@ -58,6 +58,7 @@ __pycache__/
 .worktrees/
 
 # AI / tooling artifacts
+.zcode/
 **/.claude/*
 !/.claude/settings.json
 .codegraph/
@@ -67,6 +68,7 @@ AGENTS.md
 
 # ONNX model files (large binaries)
 *.onnx
+!/resources/models/tiny-embed-27m/model.onnx
 *.onnx_data
 electron/embedding/tokenizer.json
 

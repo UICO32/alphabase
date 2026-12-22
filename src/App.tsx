@@ -8,8 +8,10 @@ import { ClipUrlBar } from './components/ui/ClipUrlBar'
 import { TitleBar } from './components/ui/TitleBar'
 import { WorkspaceChromeSurface } from './components/ui/WorkspaceChromeSurface'
 import { useViewStore } from './stores/viewStore'
+import { useLibraryStore } from './stores/libraryStore'
 import { usePanelStore } from './stores/panelStore'
 import { useCardStore } from './stores/cardStore'
+import { startContentIndex } from './stores/contentIndex'
 import { useBoardStore } from './stores/boardStore'
 import { useTrashStore } from './stores/trashStore'
 import { useWorkspaceStore } from './stores/workspaceStore'
@@ -42,6 +44,7 @@ const Toaster = lazy(() => import('@/components/ui/shadcn/sonner').then(m => ({ 
 function App() {
   const viewMode = useViewStore(s => s.viewMode)
   const [showTopography, setShowTopography] = useState(false)
+  const [settingsEntry, setSettingsEntry] = useState<'system' | 'sync'>('system')
   const workspaceLayout = useWorkspaceLayout()
 
   useEffect(() => { setupAIListeners() }, [])
@@ -53,11 +56,33 @@ function App() {
     showClipUrlBar, setShowClipUrlBar,
   } = useAppDialogs()
   const { dataReady, conflict, latestBackupSummary, workspacePath, handleConflictChoice, loadError, repair } = useWorkspaceDataLoader()
+  useEffect(() => {
+    if (!dataReady || !workspacePath) return
+    let stop: (() => void) | undefined
+    let idleId: number | undefined
+    const start = () => {
+      idleId = undefined
+      stop = startContentIndex(workspacePath)
+    }
+    const timer = setTimeout(() => {
+      if ('requestIdleCallback' in window) {
+        idleId = window.requestIdleCallback(start, { timeout: 2000 })
+      } else {
+        start()
+      }
+    }, 1500)
+    return () => {
+      clearTimeout(timer)
+      if (idleId !== undefined && 'cancelIdleCallback' in window) window.cancelIdleCallback(idleId)
+      stop?.()
+    }
+  }, [dataReady, workspacePath])
 
   useAppEvents({ dataReady, setShowWorkspacePicker })
 
   useEvent('switch-board', (detail) => {
     if (detail.boardId) {
+      if (detail.showCanvas) setShowTopography(false)
       useBoardStore.getState().setActiveBoard(detail.boardId)
     }
   })
@@ -149,7 +174,7 @@ function App() {
 
     emit('add-card-node', { cardId, color: 'white' })
 
-    useViewStore.getState().beginCanvasEdit(cardId)
+    if (!useLibraryStore.getState().isZoomPreviewVisible) useViewStore.getState().beginCanvasEdit(cardId)
   }, [emit])
 
   const renderMainContent = () => {
@@ -157,7 +182,10 @@ function App() {
       case 'boardLibrary':
         return <Suspense fallback={null}><BoardLibraryView /></Suspense>
       case 'cards':
-        return <Suspense fallback={null}><LazyCardLibraryView onOpenSettings={() => setShowSettings(true)} /></Suspense>
+        return <Suspense fallback={null}><LazyCardLibraryView onOpenSettings={() => {
+          setSettingsEntry('sync')
+          setShowSettings(true)
+        }} /></Suspense>
       case 'board':
       default:
         if (showTopography) {
@@ -187,7 +215,7 @@ function App() {
     // Delay topography prefetch so it doesn't compete with initial canvas render
     const timer = setTimeout(() => {
       import('./components/topography/useClusterData').then(m => m.prefetchTopography())
-    }, 1500)
+    }, 5000)
     return () => clearTimeout(timer)
   }, [dataReady])
 
@@ -227,7 +255,7 @@ function App() {
         <Toaster position="bottom-center" richColors visibleToasts={1} duration={5000} />
       </Suspense>
       <div
-        className={`group absolute left-0 right-0 top-0 z-50 overflow-visible transition-[height] duration-150 ${immersiveCanvas ? 'h-2 hover:h-6' : 'h-6 workspace-chrome-piece'}`}
+        className={`group absolute left-0 right-0 top-0 z-50 overflow-visible transition-[height] duration-150 ${immersiveCanvas ? 'h-2 hover:h-6' : embeddedCanvas ? 'h-6' : 'h-6 workspace-chrome-piece'}`}
       >
         <div className={`transition-opacity duration-150 ${immersiveCanvas ? 'workspace-chrome-piece opacity-0 group-hover:opacity-100' : 'opacity-100'}`}>
           <TitleBar />
@@ -235,10 +263,7 @@ function App() {
       </div>
       <div
         className="absolute left-0 right-0 bottom-0"
-        style={{
-          top: contentTop,
-          transition: 'top 0.16s cubic-bezier(0.4, 0, 0.2, 1)',
-        }}
+        style={{ top: contentTop }}
       >
         <LeftPanel
           integratedSurface={embeddedCanvas}
@@ -251,9 +276,12 @@ function App() {
           onOpenWorkspacePicker={() => setShowWorkspacePicker(true)}
         />
 
+        {/* Reset layout on canvas/library switches so only sidebar toggles animate the inset. */}
         <main
-          className="absolute left-0 right-0 bottom-0 top-0 overflow-hidden"
+          key={isBoardView ? 'canvas' : 'library'}
+          className="absolute left-0 right-0 bottom-0 overflow-hidden"
           style={{
+            top: embeddedCanvas ? -contentTop : 0,
             backgroundColor: (isBoardView && showTopography) ? '#0a0f2e' : 'var(--surface-app)',
             transition: 'background-color 0.4s ease, padding-left 0.16s cubic-bezier(0.4, 0, 0.2, 1)',
             paddingLeft: mainPaddingLeft,
@@ -262,7 +290,7 @@ function App() {
           {/* 顶部主题栏：悬浮按钮方案——悬浮胶囊浮在画布上方，不占布局，画布圆角完整保留 */}
           {isBoardView && !showTopography && (
             <Suspense fallback={null}>
-              <TopicBar />
+              <TopicBar topInset={contentTop} />
             </Suspense>
           )}
 
@@ -270,7 +298,7 @@ function App() {
         </main>
 
         {embeddedCanvas && (
-          <WorkspaceChromeSurface {...chromeInsets} />
+          <WorkspaceChromeSurface {...chromeInsets} titleHeight={contentTop} />
         )}
 
         {isBoardView && (
@@ -297,7 +325,12 @@ function App() {
       {showTrash && (
         <Suspense fallback={null}><TrashBinPanel onClose={() => setShowTrash(false)} /></Suspense>
       )}
-      <Suspense fallback={null}><SettingsDialog open={showSettings} onClose={() => setShowSettings(false)} /></Suspense>
+      <Suspense fallback={null}>
+        <SettingsDialog key={settingsEntry} initialTab={settingsEntry} open={showSettings} onClose={() => {
+          setShowSettings(false)
+          setSettingsEntry('system')
+        }} />
+      </Suspense>
       {showWorkspacePicker && (
         <Suspense fallback={null}><WorkspacePicker onClose={() => setShowWorkspacePicker(false)} /></Suspense>
       )}

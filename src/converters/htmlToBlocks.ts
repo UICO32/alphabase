@@ -19,12 +19,16 @@ interface BlockNode {
   children?: BlockNode[]
 }
 
-function parseInlineStyles(el: Element): InlineContent[] {
+function parseInlineStyles(el: Element, listItem = false): InlineContent[] {
   const result: InlineContent[] = []
+  const textOf = (node: Node) => {
+    const text = node.textContent || ''
+    return listItem ? text.replace(/[ \t\n\r\f]+/g, ' ') : text
+  }
 
   function walk(node: Node, styles: InlineStyle) {
     if (node.nodeType === 3) {
-      const text = node.textContent || ''
+      const text = textOf(node)
       if (text) {
         result.push({ type: 'text', text, styles: { ...styles } })
       }
@@ -33,6 +37,7 @@ function parseInlineStyles(el: Element): InlineContent[] {
     if (node.nodeType !== 1) return
     const e = node as Element
     const tag = e.tagName.toLowerCase()
+    if (listItem && (tag === 'ul' || tag === 'ol')) return
     const next = { ...styles }
     if (tag === 'strong' || tag === 'b') next.bold = true
     else if (tag === 'em' || tag === 'i') next.italic = true
@@ -42,7 +47,7 @@ function parseInlineStyles(el: Element): InlineContent[] {
       const innerContent: InlineContent[] = []
       function collectLinkChildren(node: Node, linkStyles: InlineStyle) {
         if (node.nodeType === 3) {
-          const text = node.textContent || ''
+          const text = textOf(node)
           if (text) innerContent.push({ type: 'text', text, styles: { ...linkStyles } })
           return
         }
@@ -68,7 +73,30 @@ function parseInlineStyles(el: Element): InlineContent[] {
   }
 
   for (const child of el.childNodes) walk(child, {})
+  if (listItem) {
+    while (result[0]?.type === 'text' && result[0].text === ' ') result.shift()
+    while (result[result.length - 1]?.type === 'text' && result[result.length - 1].text === ' ') result.pop()
+    const first = result[0]
+    const last = result[result.length - 1]
+    if (first?.text) first.text = first.text.replace(/^ +/, '')
+    if (last?.text) last.text = last.text.replace(/ +$/, '')
+  }
   return result
+}
+
+function parseList(list: Element): BlockNode[] {
+  const type = list.tagName.toLowerCase() === 'ol' ? 'numberedListItem' : 'bulletListItem'
+  return Array.from(list.children)
+    .filter(item => item.tagName.toLowerCase() === 'li')
+    .flatMap(item => {
+      const content = parseInlineStyles(item, true)
+      const children = Array.from(item.querySelectorAll('ul, ol'))
+        .filter(nested => nested.parentElement?.closest('li') === item)
+        .flatMap(parseList)
+      return content.length || children.length
+        ? [{ type, content, ...(children.length ? { children } : {}) }]
+        : []
+    })
 }
 
 function headingLevel(tag: string): 1 | 2 | 3 {
@@ -157,12 +185,7 @@ export function htmlToBlocks(html: string): BlockNode[] {
     }
 
     if (tag === 'ul' || tag === 'ol') {
-      for (const li of el.querySelectorAll(':scope > li')) {
-        const content = parseInlineStyles(li)
-        if (content.length > 0) {
-          blocks.push({ type: 'bulletListItem', content })
-        }
-      }
+      blocks.push(...parseList(el))
       return
     }
 

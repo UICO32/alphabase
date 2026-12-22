@@ -70,6 +70,37 @@ function renderLifecycle(nodes: Node[], edges: Edge[] = []) {
 }
 
 describe('useWorkspaceLifecycle 切板落盘', () => {
+  it('切板保存并恢复思绪卡状态，兼容没有该字段的旧节点', () => {
+    const auto = card('auto', 10)
+    const open = card('open', 20)
+    const legacy = card('legacy', 30)
+    const { nodesRef, setNodes } = renderLifecycle([
+      { ...auto, data: { ...auto.data, thought: 'auto', collapsed: true } },
+      { ...open, data: { ...open.data, thought: 'open', collapsed: false } },
+      legacy,
+    ])
+
+    act(() => {
+      useBoardStore.getState().setActiveBoard(BOARD_B)
+    })
+
+    const [boardId, snapshot] = engine.scheduleWriteBoard.mock.calls[0]
+    expect(boardId).toBe(BOARD_A)
+    const reopened: BoardSnapshot = JSON.parse(JSON.stringify(snapshot))
+    nodesRef.current = setNodes.mock.lastCall?.[0]()
+    useBoardStore.getState().saveBoardData(BOARD_A, { nodes: reopened.nodes, edges: reopened.edges })
+
+    act(() => {
+      useBoardStore.getState().setActiveBoard(BOARD_A)
+    })
+
+    expect(setNodes.mock.lastCall?.[0]().map((node: Node) => node.data)).toEqual([
+      { cardId: 'auto', thought: 'auto', collapsed: true },
+      { cardId: 'open', thought: 'open', collapsed: false },
+      { cardId: 'legacy' },
+    ])
+  })
+
   it('恢复画板 v2 中的堆叠顺序、显示坐标和原尺寸', () => {
     const stacked = [card('a', 12), card('second', 100)].map((node, index) => ({
       ...node,

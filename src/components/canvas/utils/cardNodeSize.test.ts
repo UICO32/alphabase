@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Node } from '@xyflow/react'
 import { COLLAPSED_CARD_HEIGHT, DEFAULT_CARD_HEIGHT, DEFAULT_CARD_WIDTH } from '../../../types/card'
-import { getCardNodeSize } from './cardNodeSize'
+import { fitCollapsedCard, getCardNodeSize } from './cardNodeSize'
 
 function cardNode(data: Record<string, unknown>): Node {
   return {
@@ -37,5 +37,24 @@ describe('getCardNodeSize', () => {
       w: 360,
       h: COLLAPSED_CARD_HEIGHT,
     })
+  })
+
+  it('falls back to measured size for cards that never persisted dimensions', () => {
+    const node = { ...cardNode({ cardId: 'card-1' }), measured: { width: 320, height: 220 } }
+    expect(getCardNodeSize(node)).toEqual({ w: 320, h: 220 })
+  })
+})
+
+describe('fitCollapsedCard', () => {
+  it('moves measured dimensions into data so every card can restore them on expand', () => {
+    const node = {
+      ...cardNode({ cardId: 'card-1' }),
+      measured: { width: 320, height: 220 },
+    }
+    const fitted = fitCollapsedCard(node)
+    expect(fitted.width).toBeUndefined()
+    expect(fitted.height).toBeUndefined()
+    expect(fitted.data).toMatchObject({ width: 320, height: 220 })
+    expect(fitCollapsedCard(fitted)).toBe(fitted)
   })
 })

@@ -1,20 +1,10 @@
 import type { Node } from '@xyflow/react'
-import { DEFAULT_CARD_WIDTH, DEFAULT_CARD_HEIGHT, COLLAPSED_CARD_HEIGHT } from '../../../types/card'
-import type { CardNodeData } from '../../../types/card'
-import type { IndexedNodeBounds } from './canvasSpatialIndex'
+import { getNodeBoundsForIndex, type IndexedNodeBounds } from './canvasSpatialIndex'
 
 export type AlignmentMode =
   | 'left' | 'centerH' | 'right'
   | 'top' | 'centerV' | 'bottom'
   | 'distributeH' | 'distributeV'
-
-interface NodeBounds {
-  id: string
-  x: number
-  y: number
-  width: number
-  height: number
-}
 
 export interface BoundingBox {
   minX: number
@@ -23,21 +13,8 @@ export interface BoundingBox {
   maxY: number
 }
 
-function getNodeBounds(node: Node): NodeBounds {
-  const data = node.data as CardNodeData
-  const width = data.width ?? DEFAULT_CARD_WIDTH
-  const height = data.collapsed ? COLLAPSED_CARD_HEIGHT : (data.height ?? DEFAULT_CARD_HEIGHT)
-  return {
-    id: node.id,
-    x: node.position.x,
-    y: node.position.y,
-    width,
-    height,
-  }
-}
-
 export function computeBoundingBox(nodes: Node[]): BoundingBox {
-  const bounds = nodes.map(getNodeBounds)
+  const bounds = nodes.map(getNodeBoundsForIndex)
   return {
     minX: Math.min(...bounds.map(b => b.x)),
     minY: Math.min(...bounds.map(b => b.y)),
@@ -50,7 +27,7 @@ export function computeAlignment(
   nodes: Node[],
   mode: AlignmentMode,
 ): Map<string, { x: number; y: number }> {
-  const bounds = nodes.map(getNodeBounds)
+  const bounds = nodes.map(getNodeBoundsForIndex)
   const box = {
     minX: Math.min(...bounds.map(b => b.x)),
     minY: Math.min(...bounds.map(b => b.y)),
@@ -122,25 +99,8 @@ export interface SnapBounds {
 
 export function getNodesBounds(nodes: Array<Node | IndexedNodeBounds>): SnapBounds[] {
   return nodes.map(item => {
-    if ('node' in item) {
-      return {
-        x: item.x,
-        y: item.y,
-        width: item.width,
-        height: item.height,
-      }
-    }
-
-    const node = item
-    const data = node.data as CardNodeData
-    const width = data.width ?? DEFAULT_CARD_WIDTH
-    const height = data.collapsed ? COLLAPSED_CARD_HEIGHT : (data.height ?? DEFAULT_CARD_HEIGHT)
-    return {
-      x: node.position.x,
-      y: node.position.y,
-      width,
-      height,
-    }
+    const { x, y, width, height } = 'node' in item ? item : getNodeBoundsForIndex(item)
+    return { x, y, width, height }
   })
 }
 

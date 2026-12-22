@@ -10,6 +10,7 @@ import { WorkspaceService } from '../services/WorkspaceService'
 import { getBackupCapabilities } from '../platform/electronCapabilities'
 import { migrateFromLocalStorageIfNeeded } from '../utils/workspace/migrateFromLocalStorage'
 import { WorkspaceSyncEngine } from '../sync/syncEngine'
+import { removeLegacyFlomoCredentials } from '../sync/flomoSyncState'
 import { notifyError } from '../utils/notify'
 import { initElectronFSAdapter, cardFileToGlobalCard } from '../utils/workspace'
 import { DEFAULT_BOARD_VIEWPORT, getPersistedBoardViewport, type ConflictDiffItem, type ProjectData } from '../utils/workspace/types'
@@ -109,6 +110,8 @@ export function useWorkspaceDataLoader() {
 
   const backupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const cancelIdleRef = useRef<(() => void) | null>(null)
+  const embeddingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const embeddingIdleRef = useRef<(() => void) | null>(null)
   // 修复成功后按当前磁盘重建记录：此时用户已经明确选了处理方式，不能再弹回冲突。
   const skipValidationOnceRef = useRef(false)
   // 切换目标路径：由 workspace-changed → reinit-workspace 显式传递。
@@ -124,6 +127,14 @@ export function useWorkspaceDataLoader() {
     if (cancelIdleRef.current) {
       cancelIdleRef.current()
       cancelIdleRef.current = null
+    }
+    if (embeddingTimerRef.current !== null) {
+      clearTimeout(embeddingTimerRef.current)
+      embeddingTimerRef.current = null
+    }
+    if (embeddingIdleRef.current) {
+      embeddingIdleRef.current()
+      embeddingIdleRef.current = null
     }
   }, [])
 
@@ -168,6 +179,11 @@ export function useWorkspaceDataLoader() {
       return
     }
     await auditWorkspaceHealth(workspacePath, 'loadWorkspaceData-after-sync-init')
+    await removeLegacyFlomoCredentials(workspacePath).catch(() => {
+      if (isCurrentWorkspaceRun(run)) {
+        notifyError('无法清理旧版 flomo 登录信息，请确认工作区可写后重新打开。')
+      }
+    })
     const [manifest, cardFiles, metadata, projectFiles, boardSnapshots, trashItems] = await Promise.all([
       service.loadManifest(),
       service.loadAllCards(),
@@ -449,13 +465,20 @@ export function useWorkspaceDataLoader() {
       }
     }, 10000)
 
-    // Auto-init embedding index — loadStore() inside EmbeddingService will restore vectors.json
-    const wsPath = localStorage.getItem(LAST_WORKSPACE_KEY)
-    if (wsPath) {
-      embeddingStore.getState().initAndEnsureIndexed(wsPath).catch((err: unknown) => {
-        console.error('[workspace] embedding init failed:', err)
-      })
-    }
+    // 嵌入模型初始化（读向量库、加载 ONNX、恢复索引）延后到首屏稳定后再做，
+    // 避免与画布首帧、工作区读取争用主线程和磁盘。
+    if (embeddingTimerRef.current !== null) clearTimeout(embeddingTimerRef.current)
+    embeddingTimerRef.current = setTimeout(() => {
+      embeddingTimerRef.current = null
+      embeddingIdleRef.current = scheduleIdleTask(() => {
+        embeddingIdleRef.current = null
+        if (!isWorkspaceActive(workspacePath)) return
+        embeddingStore.getState().initAndEnsureIndexed(workspacePath, undefined, { deferIndexing: true })
+          .catch((err: unknown) => {
+            console.error('[workspace] embedding init failed:', err)
+          })
+      }, 1500)
+    }, 1200)
   }, [cancelDeferredWork])
 
   const handleConflictChoice = useCallback(async (choice: 'backup' | 'continue' | 'cancel', snapshot?: BackupSummary) => {

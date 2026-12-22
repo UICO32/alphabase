@@ -1,10 +1,14 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
 import type { FC } from 'react'
 import type { BlockNoteEditor } from '@blocknote/core'
+import { ScanText } from 'lucide-react'
 import { isImageFile } from '../../utils/fileUtils'
 import { readClipboardImageFiles } from '../../converters/richTextUtils'
 import { storeImageFileForWorkspace } from '../../media/imagePipeline'
 import { resolveMediaUrlForDisplay } from '../../media/resolveMediaUrl'
+import { isMediaUrl } from '../../media/mediaUrl'
+import { Button } from '../ui/Button'
+import { ImageOcrDialog } from '../ui/ImageOcrDialog'
 
 interface ImageRowBlockProps {
   urls: string[]
@@ -24,6 +28,7 @@ export const ImageRowBlock: FC<ImageRowBlockProps> = ({
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const [activeSlot, setActiveSlot] = useState<number | null>(null)
+  const [ocrMedia, setOcrMedia] = useState<string | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
 
   const addImageFiles = useCallback(async (files: File[]) => {
@@ -131,6 +136,7 @@ export const ImageRowBlock: FC<ImageRowBlockProps> = ({
         return (
           <div
             key={index}
+            className="image-ocr-row-item"
             style={{ flex: 1, minWidth: 0, position: 'relative' }}
             onMouseEnter={() => editable && setHoverIndex(index)}
             onMouseLeave={() => setHoverIndex(null)}
@@ -140,6 +146,19 @@ export const ImageRowBlock: FC<ImageRowBlockProps> = ({
               alt=""
               style={{ width: '100%', height: 'auto', borderRadius: '6px', display: 'block' }}
             />
+            {window.electronAPI?.ocr && isMediaUrl(url) && (
+              <Button
+                type="button"
+                size="sm"
+                className="image-ocr-row-action"
+                aria-label="识别文字"
+                title="识别文字"
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => { event.stopPropagation(); setOcrMedia(url) }}
+              >
+                <ScanText size={14} />
+              </Button>
+            )}
             {editable && hoverIndex === index && urls.length > 1 && (
               <button
                 onClick={() => handleRemoveImage(index)}
@@ -157,6 +176,7 @@ export const ImageRowBlock: FC<ImageRowBlockProps> = ({
           </div>
         )
       })}
+      {ocrMedia && <ImageOcrDialog media={ocrMedia} onClose={() => setOcrMedia(null)} />}
       {editable && emptySlots > 0 && Array.from({ length: Math.min(emptySlots, 4 - urls.length) }).map((_, i) => {
         const slotIndex = urls.length + i
         const isActive = activeSlot === slotIndex

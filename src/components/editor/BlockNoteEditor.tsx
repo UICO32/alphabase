@@ -8,7 +8,7 @@ import type { EditorView } from '@tiptap/pm/view'
 import { undoDepth, redoDepth } from 'prosemirror-history'
 import { on } from '../../stores/eventBus'
 import { useViewStore } from '../../stores/viewStore'
-import { prepareLayoutPreview } from '../../stores/cardStore'
+import { prepareCardPreview } from '../../stores/cardStore'
 import { clearProseMirrorSuppression } from './utils/editorHandleRegistry'
 import { useCreateBlockNote } from '@blocknote/react'
 import { BlockNoteView } from '@blocknote/mantine'
@@ -56,6 +56,8 @@ export interface BlockNoteEditorProps {
   onReady?: () => void
   onCanvasMount?: () => void
   onUserInput?: () => void
+  onBlockLayout?: (isLightText: boolean, hasThreeBlocks: boolean) => void
+  onRevealOverflow?: () => void
   onFocus?: () => void
   onBlur?: () => void
   theme?: 'light' | 'dark'
@@ -163,11 +165,12 @@ function pasteLargeSliceWithAssignedIds(view: EditorView, slice: Slice): boolean
 }
 
 const CardBlockNoteEditorInner = (
-  { content, onChange, onReady, onCanvasMount, onUserInput, onFocus, onBlur, theme = 'light', editable = true, enforceInitialHeading = false, onNavigateToCard, onTagClick, cardId, debugTraceLabel }: BlockNoteEditorProps,
+  { content, onChange, onReady, onCanvasMount, onUserInput, onBlockLayout, onRevealOverflow, onFocus, onBlur, theme = 'light', editable = true, enforceInitialHeading = false, onNavigateToCard, onTagClick, cardId, debugTraceLabel }: BlockNoteEditorProps,
   ref: ForwardedRef<BlockNoteEditorHandle>
 ) => {
     const initialContent = useRef<unknown[] | undefined>(undefined)
     const isFirstRender = useRef(true)
+    const isNewCardRef = useRef(false)
     const containerRef = useRef<HTMLDivElement>(null)
     const pendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const dirtyRef = useRef(false)
@@ -175,6 +178,10 @@ const CardBlockNoteEditorInner = (
     onChangeRef.current = onChange
     const onUserInputRef = useRef(onUserInput)
     onUserInputRef.current = onUserInput
+    const didNotifyUserInputRef = useRef(false)
+    const onBlockLayoutRef = useRef(onBlockLayout)
+    onBlockLayoutRef.current = onBlockLayout
+    const lastBlockLayoutRef = useRef<{ isLightText: boolean; hasThreeBlocks: boolean } | undefined>(undefined)
     const onReadyRef = useRef(onReady)
     onReadyRef.current = onReady
     const didNotifyReadyRef = useRef(false)
@@ -184,8 +191,8 @@ const CardBlockNoteEditorInner = (
 
     if (isFirstRender.current) {
       const blocks = parseContentToBlocks(content)
-      const newCard = cardId && useViewStore.getState().autoEditCardId === cardId
-      initialContent.current = blocks && cardId && !newCard ? withoutEmptyCardTitle(blocks) : blocks
+      isNewCardRef.current = Boolean(cardId && useViewStore.getState().autoEditCardId === cardId)
+      initialContent.current = blocks && cardId && !isNewCardRef.current ? withoutEmptyCardTitle(blocks) : blocks
       isFirstRender.current = false
     }
 
@@ -200,6 +207,8 @@ const CardBlockNoteEditorInner = (
 
     const editor = useCreateBlockNote({
       schema: cardSchema,
+      // 随想按实际输入的段落切换形态，标题后不预先插入空白段落。
+      trailingBlock: !onBlockLayout,
       initialContent: initialContent.current as Parameters<typeof useCreateBlockNote>[0] extends { initialContent?: infer T } ? T : never,
       uploadFile,
       dropCursor: () => dropCursor({
@@ -332,7 +341,7 @@ const CardBlockNoteEditorInner = (
       setEditable: (nextEditable: boolean) => {
         editor.isEditable = nextEditable
       },
-      focusAtCoords: ({ x, y, anchor, head, appendParagraph }) => {
+      focusAtCoords: ({ x, y, anchor, appendParagraph }) => {
         const pm = getProseMirrorView(editor)
         if (!pm?.dom.isConnected || pm.composing) return
         if (appendParagraph) {
@@ -355,11 +364,7 @@ const CardBlockNoteEditorInner = (
           pos ??= pm.posAtCoords({ left: x, top: y })?.pos
           if (pos != null) {
             const start = pm.state.doc.resolve(pos)
-            const end = head && resolveCaret(pm.dom, head)
-            const selection = end
-              ? TextSelection.between(start, pm.state.doc.resolve(pm.posAtDOM(end.node, end.offset)))
-              : TextSelection.near(start)
-            pm.dispatch(pm.state.tr.setSelection(selection))
+            pm.dispatch(pm.state.tr.setSelection(TextSelection.near(start)))
           }
         } finally {
           pm.focus()
@@ -415,11 +420,13 @@ const CardBlockNoteEditorInner = (
         const headingChanged = layout !== headingLayoutRef.current
         headingLayoutRef.current = layout
         appliedContentRef.current = next
-        onChangeRef.current(next)
-        if (reorderedRef.current || headingChanged) {
+        // 新卡的旧预览为空，退出编辑时也需要立即显示正文。
+        if (reorderedRef.current || headingChanged || (isCanvasEditor && isNewCardRef.current)) {
           reorderedRef.current = false
-          prepareLayoutPreview(next)
+          prepareCardPreview(next)
+          isNewCardRef.current = false
         }
+        onChangeRef.current(next)
       }
     }, [editor, headingLayout, isCanvasEditor])
 
@@ -443,16 +450,48 @@ const CardBlockNoteEditorInner = (
       )
     }, [debugTraceLabel, editor])
 
+    // 收起时继续编辑同一篇文档。光标或选区进入第三块时，先露出后文。
+    useLayoutEffect(() => {
+      if (!onRevealOverflow) return
+      return editor.onSelectionChange(() => {
+        const state = getProseMirrorView(editor)?.state
+        const group = state?.doc.firstChild
+        if (!state || !group || group.childCount < 3) return
+        const end = 1 + group.child(0).nodeSize + group.child(1).nodeSize
+        if (state.selection.to > end) onRevealOverflow()
+      })
+    }, [editor, onRevealOverflow])
+
     const handleChange = useCallback(() => {
       if (cardId) clearProseMirrorSuppression(cardId)
       // 原生 input 捕获不到 ProseMirror 接管的粘贴、图片和自定义行内节点。
       // 只在新空卡首次产生内容时检查，正常打字不读取整篇文档。
-      if (onUserInputRef.current) {
+      if (onUserInputRef.current && !didNotifyUserInputRef.current) {
         const doc = getProseMirrorView(editor)?.state.doc
         // 空表格也是用户显式插入的内容，离开新卡时应保留。
         if (doc && (/[^\s\u200b\ufeff]/.test(doc.textBetween(0, doc.content.size, '', '\ufffc')) ||
           editor.document.some(block => block.type === 'table'))) {
+          didNotifyUserInputRef.current = true
           onUserInputRef.current()
+        }
+      }
+      if (onBlockLayoutRef.current) {
+        const group = getProseMirrorView(editor)?.state.doc.firstChild
+        // 用顶层块结构判定显示密度，按键时无需将所有行内内容转换成 BlockNote 数据。
+        const blockGroup = group?.type.name === 'blockGroup' ? group : undefined
+        const blocks = blockGroup ? undefined : editor.document
+        const count = blockGroup?.childCount ?? blocks?.length ?? 0
+        const hasThreeBlocks = count >= 3
+        let isLightText = !hasThreeBlocks
+        for (let i = 0; i < count && isLightText; i++) {
+          const node = blockGroup?.child(i)
+          const type = node?.type.name === 'blockContainer' ? node.firstChild?.type.name : node?.type.name ?? blocks?.[i]?.type
+          isLightText = type === 'heading' || type === 'paragraph'
+        }
+        const last = lastBlockLayoutRef.current
+        if (!last || last.isLightText !== isLightText || last.hasThreeBlocks !== hasThreeBlocks) {
+          lastBlockLayoutRef.current = { isLightText, hasThreeBlocks }
+          onBlockLayoutRef.current(isLightText, hasThreeBlocks)
         }
       }
       dirtyRef.current = true

@@ -130,6 +130,59 @@ export class WorkspaceSyncEngine {
     return JSON.stringify(data, null, pretty ? 2 : undefined)
   }
 
+  // A failed import must not be retried later as a hidden card.
+  async persistNewCard(card: CardFile): Promise<void> {
+    if (!this.running || !/^[a-zA-Z0-9_-]+$/.test(card.id)) throw new Error('工作区未就绪或卡片 ID 无效')
+    const path = joinPath(this.cardsDir, `${card.id}.json`)
+    if (this.pendingWrites.has(path) || this.writeQueues.has(path) || await exists(path)) {
+      throw new Error('卡片已存在')
+    }
+    await this.commitWrite(path, this.stringify(card))
+  }
+
+  async persistNewBoard(
+    boardId: string,
+    snapshot: BoardSnapshot,
+    getManifest: () => BoardManifest,
+  ): Promise<void> {
+    if (!this.running || !/^[a-zA-Z0-9_-]+$/.test(boardId)) throw new Error('工作区未就绪或画板 ID 无效')
+    const boardPath = joinPath(this.boardsDir, `${boardId}.json`)
+    const manifestPath = joinPath(this.boardsDir, '_manifest.json')
+    const pendingManifest = this.pendingWrites.get(manifestPath)
+    if (pendingManifest) {
+      clearTimeout(pendingManifest.timer)
+      this.pendingWrites.delete(manifestPath)
+      void this.writeEntry(manifestPath, pendingManifest.data)
+    }
+    const previous = this.writeQueues.get(manifestPath) ?? Promise.resolve()
+    const write = previous.then(async () => {
+      if (!this.running || await exists(boardPath)) throw new Error('工作区未就绪或画板已存在')
+      try {
+        await this.commitWrite(boardPath, this.stringify(snapshot, false))
+        if (!this.running) throw new Error('工作区已切换')
+        await this.commitWrite(manifestPath, this.stringify(getManifest()))
+      } catch (error) {
+        const cleanup = await Promise.allSettled([
+          this.commitWrite(boardPath, '__DELETE__'),
+          this.commitWrite(boardPath + '.tmp', '__DELETE__'),
+          this.commitWrite(manifestPath + '.tmp', '__DELETE__'),
+        ])
+        if (cleanup.some(result => result.status === 'rejected')) {
+          throw Object.assign(new Error('未能创建画板，且临时文件清理失败，请检查工作区目录权限。'), { cause: error })
+        }
+        throw error
+      }
+    })
+    // 普通后台写入应继续排队，严格写入的错误只交给本次创建操作。
+    const done = write.catch(() => {})
+    this.writeQueues.set(manifestPath, done)
+    try {
+      await write
+    } finally {
+      if (this.writeQueues.get(manifestPath) === done) this.writeQueues.delete(manifestPath)
+    }
+  }
+
   scheduleWriteCard(card: CardFile, debounceMs = 500) {
     const path = joinPath(this.cardsDir, `${card.id}.json`)
     this.scheduleWrite(path, this.stringify(card), debounceMs)

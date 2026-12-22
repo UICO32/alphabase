@@ -373,37 +373,7 @@ describe('EmbeddingStore browser fallback', () => {
     }
   })
 
-  it('recovers download state and subscriptions when downloadModel rejects', async () => {
-    const originalElectronAPI = Object.getOwnPropertyDescriptor(window, 'electronAPI')
-    const error = new Error('download failed')
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const offProgress = vi.fn()
-    const offComplete = vi.fn()
-    const offError = vi.fn()
-    window.electronAPI = {
-      embedding: {
-        onDownloadProgress: vi.fn(() => offProgress),
-        onDownloadComplete: vi.fn(() => offComplete),
-        onDownloadError: vi.fn(() => offError),
-        downloadModel: vi.fn().mockRejectedValue(error),
-      },
-    } as unknown as Window['electronAPI']
-
-    try {
-      await expect(embeddingStore.getState().downloadModel()).resolves.toBeUndefined()
-      expect(embeddingStore.getState().downloading).toBe(false)
-      expect(embeddingStore.getState().downloadProgress).toBe(0)
-      expect(offProgress).toHaveBeenCalledOnce()
-      expect(offComplete).toHaveBeenCalledOnce()
-      expect(offError).toHaveBeenCalledOnce()
-      expect(errorSpy).toHaveBeenCalledWith('[embeddingStore] downloadModel failed:', error)
-    } finally {
-      restoreElectronAPI(originalElectronAPI)
-      errorSpy.mockRestore()
-    }
-  })
-
-  it('reports business errors returned by indexing and download requests', async () => {
+  it('reports business errors returned by indexing requests', async () => {
     const originalElectronAPI = Object.getOwnPropertyDescriptor(window, 'electronAPI')
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const unsubscribe = () => vi.fn()
@@ -420,25 +390,12 @@ describe('EmbeddingStore browser fallback', () => {
       } as unknown as Window['electronAPI']
       await embeddingStore.getState().startIndexing()
 
-      window.electronAPI = {
-        embedding: {
-          onDownloadProgress: vi.fn(unsubscribe),
-          onDownloadComplete: vi.fn(unsubscribe),
-          onDownloadError: vi.fn(unsubscribe),
-          downloadModel: vi.fn().mockResolvedValue({ error: 'download business error' }),
-        },
-      } as unknown as Window['electronAPI']
-      await embeddingStore.getState().downloadModel()
-
       expect(errorSpy).toHaveBeenCalledWith('[embeddingStore] indexAll error:', 'index business error')
-      expect(errorSpy).toHaveBeenCalledWith('[embeddingStore] downloadModel error:', 'download business error')
       expect(embeddingStore.getState().indexing).toBe(false)
-      expect(embeddingStore.getState().downloading).toBe(false)
     } finally {
       restoreElectronAPI(originalElectronAPI)
       errorSpy.mockRestore()
     }
   })
 })
-
 

@@ -4,6 +4,9 @@ import { useCardStore, type GlobalCard } from '../stores/cardStore'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { useTagStore } from '../stores/tagStore'
 import { flushActiveSyncEngine } from './syncEngineRef'
+import { readFlomoSyncProgress, writeFlomoSyncProgress } from './flomoSyncState'
+
+export const flomoSyncAvailable = (import.meta as ImportMeta & { env: { DEV: boolean } }).env.DEV
 
 export interface FlomoSyncState {
   syncing: boolean
@@ -36,8 +39,11 @@ export const useFlomoSyncStore = create<FlomoSyncState & FlomoSyncActions>((set,
     set({ error: null })
     try {
       const result = await window.electronAPI.flomo.login(email, password)
-      set({ accessToken: result.accessToken, email })
-      await get()._saveState()
+      set({
+        accessToken: result.accessToken,
+        email,
+        lastSyncTime: get().email === email ? get().lastSyncTime : null,
+      })
     } catch (e: unknown) {
       set({ error: e instanceof Error ? e.message : '登录失败' })
       throw e
@@ -148,36 +154,21 @@ useCardStore.getState().importCards(
 
   logout: () => {
     set({ accessToken: null, email: null })
-    get()._saveState()
   },
 
   loadState: async () => {
     try {
       const workspaceDir = useWorkspaceStore.getState().currentWorkspace?.path
       if (!workspaceDir) return
-      const content = await window.electronAPI.fs.readFile(`${workspaceDir}/flomo-sync.json`)
-      const text = new TextDecoder().decode(content)
-      const data = JSON.parse(text)
-      set({
-        lastSyncTime: data.lastSyncTime || null,
-        importedCount: data.importedCount || 0,
-        accessToken: data.accessToken || null,
-        email: data.email || null,
-        importedSlugs: data.importedSlugs || [],
-      })
+      set(await readFlomoSyncProgress(workspaceDir))
     } catch {
       // 文件不存在，使用默认值
     }
   },
 
   _saveState: async () => {
-    const { lastSyncTime, importedCount, accessToken, email, importedSlugs } = get()
     const workspaceDir = useWorkspaceStore.getState().currentWorkspace?.path
     if (!workspaceDir) return
-    const data = { lastSyncTime, importedCount, accessToken, email, importedSlugs }
-    await window.electronAPI.fs.writeFile(
-      `${workspaceDir}/flomo-sync.json`,
-      JSON.stringify(data, null, 2)
-    )
+    await writeFlomoSyncProgress(workspaceDir, get())
   },
 }))

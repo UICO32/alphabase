@@ -2,7 +2,7 @@ import { useCallback, useRef, useEffect } from 'react'
 import { type Edge, type OnNodeDrag, type Node } from '@xyflow/react'
 import type { ReactFlowInstance } from '@xyflow/react'
 import { getBestHandles } from '../components/canvas/utils/geometry'
-import { calcSnapNudge, getNodesBounds, type SnapBounds } from '../components/canvas/utils/alignment'
+import { calcSnapNudge, computeBoundingBox, getNodesBounds, type SnapBounds } from '../components/canvas/utils/alignment'
 import { DEFAULT_CARD_WIDTH, DEFAULT_CARD_HEIGHT, COLLAPSED_CARD_HEIGHT } from '../types/card'
 import type { CardNodeData } from '../types/card'
 import { globalToLocal, cardOverlapsFrame } from './useFrameSync'
@@ -28,6 +28,7 @@ import { useProjectStore } from '../stores/projectStore'
 import { embeddingStore } from '../stores/embeddingStore'
 import { topicDropState, isOverTopicBar } from '../components/project/topicDropState'
 import { beginStackDrop } from '../components/canvas/utils/stackDrop'
+import { beginRowDrop } from '../components/canvas/utils/rowDrop'
 import { setStackCardDragging } from '../components/canvas/card/stackCardPresentation'
 
 const SNAP_THRESHOLD_PX = 3
@@ -47,7 +48,9 @@ interface UseCanvasDragOptions {
 
 export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, setNodes }: UseCanvasDragOptions) {
   const stackDrop = useRef<ReturnType<typeof beginStackDrop>>(undefined)
+  const rowDrop = useRef<ReturnType<typeof beginRowDrop>>(undefined)
   useEffect(() => () => {
+    rowDrop.current?.dispose()
     stackDrop.current?.dispose()
     setStackCardDragging(false)
   }, [])
@@ -58,8 +61,6 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
   const dragStartPositionsRef = useRef<Map<string, { x: number; y: number }> | null>(null)
   // 拖拽开始时冻结的空间索引（排除被拖动/多选节点），避免拖拽每帧重建整棵索引。
   const frozenIndexRef = useRef<CanvasSpatialIndex | null>(null)
-  // 拖拽期间被移动的节点 id（拖拽过程中选中集合不会变），避免每帧重新筛选中节点。
-  const draggedIdsRef = useRef<Set<string> | null>(null)
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -77,7 +78,7 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
   }, [])
 
   const onNodeDrag: OnNodeDrag = useCallback(
-    (_event, node) => {
+    (_event, node, draggedNodes) => {
       const instance = reactFlowInstance.current
       if (!instance) return
       // 拖拽期间用开始时的冻结索引：静态节点不会移动，没必要每帧重建。
@@ -94,6 +95,7 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
           topicDropState.setHovering(hovering)
           if (hovering) {
             stackDrop.current?.preview()
+            rowDrop.current?.preview()
             const startPos = dragStartPositionsRef.current?.get(node.id)
             if (startPos) {
               node.position.x = startPos.x
@@ -107,18 +109,24 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
       }
 
       if ('clientX' in _event) {
-        stackDrop.current?.preview(_event.altKey ? undefined : instance.screenToFlowPosition({
+        const point = _event.altKey ? undefined : instance.screenToFlowPosition({
           x: _event.clientX, y: _event.clientY,
-        }))
+        })
+        stackDrop.current?.preview(point)
+        rowDrop.current?.preview(point)
       }
       // 隐形边缘吸附：Alt 按下时跳过
-      if (!altPressedRef.current && (node.type === 'card' || node.type === 'frame' || node.type === 'text' || node.type === 'media')) {
+      const isGroupDrag = draggedNodes.length > 1
+      if (!altPressedRef.current && (isGroupDrag || node.type === 'card' || node.type === 'frame' || node.type === 'text' || node.type === 'media')) {
         const zoom = instance.getViewport().zoom
         const threshold = SNAP_THRESHOLD_PX / zoom
 
-        const draggedIds = draggedIdsRef.current
-        const idsToNudge = draggedIds && draggedIds.size > 0 ? draggedIds : new Set([node.id])
-
+        const movingNodes = isGroupDrag ? draggedNodes : [node]
+        const draggedIds = new Set(movingNodes.map(draggedNode => draggedNode.id))
+        const movesWithDraggedFrame = (candidate: Node) => {
+          const { frameId } = candidate.data as CardNodeData
+          return frameId !== undefined && draggedIds.has(frameId)
+        }
         // node.position 是 React Flow 给的未经吸附的"鼠标真实位置"
         const dragData = node.data as CardNodeData
         const dragWidth = dragData.width ?? node.width ?? DEFAULT_CARD_WIDTH
@@ -126,11 +134,15 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
         const dragW = node.type === 'frame' ? ((node.data as Record<string, unknown>).width as number) ?? 600 : dragWidth
         const dragH = node.type === 'frame' ? ((node.data as Record<string, unknown>).height as number) ?? 400 : dragHeight
 
-        const dragBounds: SnapBounds = {
+        let dragBounds: SnapBounds = {
           x: node.position.x,
           y: node.position.y,
           width: dragW,
           height: dragH,
+        }
+        if (isGroupDrag) {
+          const { minX, minY, maxX, maxY } = computeBoundingBox(movingNodes)
+          dragBounds = { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
         }
 
         const searchPadding = Math.max(threshold * 8, 160 / zoom)
@@ -141,7 +153,7 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
             width: dragBounds.width + searchPadding * 2,
             height: dragBounds.height + searchPadding * 2,
           })
-          .filter(item => !idsToNudge.has(item.id))
+          .filter(item => !draggedIds.has(item.id) && (!isGroupDrag || !movesWithDraggedFrame(item.node)))
         const otherBoundsArray = getNodesBounds(otherBounds)
 
         const locks = snapLocksRef.current
@@ -180,15 +192,12 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
         }
 
         if (nudgeX !== 0 || nudgeY !== 0) {
-          // 直接修改 node.position 引用，React Flow 会在当前帧使用修改后的值
-          node.position.x += nudgeX
-          node.position.y += nudgeY
-          // 同步偏移其他选中节点（直接修改引用，避免 setNodes 与 React Flow 内部状态冲突）
-          for (const n of allNodes) {
-            if (n.id !== node.id && idsToNudge.has(n.id)) {
-              n.position.x += nudgeX
-              n.position.y += nudgeY
-            }
+          // 修改 React Flow 当前帧的拖拽坐标，整组使用同一个偏移。
+          for (const n of movingNodes) {
+            // useFrameSync 会将画框的位移同步到框内卡片。
+            if (isGroupDrag && movesWithDraggedFrame(n)) continue
+            n.position.x += nudgeX
+            n.position.y += nudgeY
           }
         }
       }
@@ -282,8 +291,7 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
       setEdges((eds) => {
         let changed = false
         const next = eds.map((e) => {
-          if (e.source !== node.id && e.target !== node.id) return e
-          changed = true
+          if (e.data?.anchorsLocked === true || (e.source !== node.id && e.target !== node.id)) return e
           const sourceNode = nodeById.get(e.source)
           const targetNode = nodeById.get(e.target)
           if (!sourceNode || !targetNode) return e
@@ -295,6 +303,7 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
           const th = td.collapsed ? COLLAPSED_CARD_HEIGHT : (td.height ?? DEFAULT_CARD_HEIGHT)
           const handles = getBestHandles(sourceNode.position, { w: sw, h: sh }, targetNode.position, { w: tw, h: th })
           if (e.sourceHandle === handles.sourceHandle && e.targetHandle === handles.targetHandle) return e
+          changed = true
           return {
             ...e,
             sourceHandle: handles.sourceHandle,
@@ -317,6 +326,8 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
     const allNodes = instance ? instance.getNodes() : []
     stackDrop.current?.dispose()
     stackDrop.current = beginStackDrop(allNodes, _node)
+    rowDrop.current?.dispose()
+    rowDrop.current = beginRowDrop(allNodes, _node, instance?.getZoom() ?? 1)
     setStackCardDragging(true)
     for (const n of allNodes) {
       if (n.selected) positions.set(n.id, { x: n.position.x, y: n.position.y })
@@ -328,8 +339,7 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
     // 冻结静态节点索引（排除本次被拖动的节点），拖拽过程中不再重建；
     // 选中集合在拖拽期间不会变化，一并记下来避免每帧重算。
     const draggedIds = new Set(positions.keys())
-    draggedIdsRef.current = draggedIds
-    frozenIndexRef.current = createCanvasSpatialIndex(allNodes.filter(n => !draggedIds.has(n.id)))
+    frozenIndexRef.current = createCanvasSpatialIndex(allNodes.filter(n => !n.hidden && !draggedIds.has(n.id)))
 
     if (_node.type === 'card' && instance) {
       const cardId = (_node.data as CardNodeData).cardId
@@ -346,13 +356,15 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
 
   const onNodeDragStop = useCallback((_event: MouseEvent | React.MouseEvent, node: Node) => {
     const drop = stackDrop.current
+    if (_event.altKey) rowDrop.current?.preview()
+    const rowAction = rowDrop.current?.finish()
+    rowDrop.current = undefined
     stackDrop.current = undefined
     drop?.dispose()
     setStackCardDragging(false)
     dragStartedRef.current = false
     snapLocksRef.current = { x: null, y: null }
     frozenIndexRef.current = null
-    draggedIdsRef.current = null
     getActiveSyncEngine()?.setDragging(false)
     kanbanDragPreview.clear()
     setDragOverFrameId(null)
@@ -385,6 +397,10 @@ export function useCanvasDrag({ reactFlowInstance, spatialIndexRef, setEdges, se
 
     if (node.type !== 'card') return
     if (drop?.commit(setNodes)) return
+    if (rowAction) {
+      setNodes(rowAction.apply)
+      if (rowAction.stop) return
+    }
 
     const instance = reactFlowInstance.current
     if (!instance) return

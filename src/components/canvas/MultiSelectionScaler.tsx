@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useReactFlow, useStore, type Node } from '@xyflow/react'
 import { computeBoundingBox } from './utils/alignment'
+import { getNodeBoundsForIndex } from './utils/canvasSpatialIndex'
 
 /**
  * 多选状态观察器：渲染在 <ReactFlow> 内部（useStore 需要 provider），
@@ -149,13 +150,10 @@ export const MultiSelectionScaler = memo(function MultiSelectionScaler({
       anchorY: anchor.y,
       startW: bounds.maxX - bounds.minX + pad * 2,
       startH: bounds.maxY - bounds.minY + pad * 2,
-      startNodes: nodes.map(n => ({
-        id: n.id,
-        x: n.position.x,
-        y: n.position.y,
-        w: Number((n.data as Record<string, unknown>).width ?? n.width ?? 100),
-        h: Number((n.data as Record<string, unknown>).height ?? n.height ?? 100),
-      })),
+      startNodes: nodes.map(n => {
+        const { id, x, y, width, height } = getNodeBoundsForIndex(n)
+        return { id, x, y, w: width, h: height }
+      }),
     }
     setDragging(true)
     onScaleStart()
@@ -184,7 +182,7 @@ export const MultiSelectionScaler = memo(function MultiSelectionScaler({
         position: { x: s.x, y: s.y },
         width: s.w,
         height: s.h,
-        data: { ...n.data, width: s.w, height: s.h },
+        data: n.type === 'media' ? n.data : { ...n.data, width: s.w, height: s.h },
       }
     }))
   }, [screenToFlowPosition, setNodes])

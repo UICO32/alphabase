@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from 'react'
+import { useState, useRef, useCallback, useEffect } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { CARD_COLORS, type CardColor } from '../../../types/card'
 import { useAIStore, type SummaryFormat } from '../../../stores/aiStore'
@@ -9,14 +9,19 @@ import { useLibraryStore } from '../../../stores/libraryStore'
 import { usePanelStore } from '../../../stores/panelStore'
 
 interface SummaryButtonProps {
+  onOpenChange?: (open: boolean) => void
   color: CardColor
   visible: boolean
   cardId: string
 }
 
-export function SummaryButton({ color, visible, cardId }: SummaryButtonProps) {
+export function SummaryButton({ color, visible, cardId, onOpenChange }: SummaryButtonProps) {
   const [bubbleOpen, setBubbleOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  useEffect(() => {
+    onOpenChange?.(menuOpen || bubbleOpen)
+    return () => onOpenChange?.(false)
+  }, [menuOpen, bubbleOpen, onOpenChange])
   const buttonRef = useRef<HTMLButtonElement>(null)
 
   const isStreaming = useAIStore(s => s.isStreaming)

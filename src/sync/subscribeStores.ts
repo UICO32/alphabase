@@ -1,6 +1,6 @@
 import { shallow } from 'zustand/vanilla/shallow'
 import type { WorkspaceSyncEngine } from './syncEngine'
-import { useCardStore } from '../stores/cardStore'
+import { isCommittedImport, useCardStore } from '../stores/cardStore'
 import { useBoardStore } from '../stores/boardStore'
 import { useTrashStore, type TrashItem } from '../stores/trashStore'
 import { useProjectStore } from '../stores/projectStore'
@@ -26,7 +26,7 @@ export function subscribeCardStore(syncEngine: WorkspaceSyncEngine) {
       if (prev && prev.previewHTML !== card.previewHTML) {
         if (shallow({ ...prev, previewHTML: undefined }, { ...card, previewHTML: undefined })) continue
       }
-      syncEngine.scheduleWriteCard(globalCardToCardFile(card))
+      if (prev || !isCommittedImport(card)) syncEngine.scheduleWriteCard(globalCardToCardFile(card))
       if (!prev) cardCountChanged = true
     }
 

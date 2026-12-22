@@ -9,7 +9,6 @@ export interface EditorFocusIntent {
   x: number
   y: number
   anchor?: CaretAnchor
-  head?: CaretAnchor
   appendParagraph?: boolean
 }
 
@@ -50,24 +49,6 @@ function capturePosition(root: HTMLElement, node: Node, offset: number): CaretAn
   return getCaretAnchor(root, inline, before.toString().length + breaks)
 }
 
-export function capturePreviewSelection(root: HTMLElement) {
-  const selection = root.ownerDocument.getSelection()
-  if (!selection?.anchorNode || !selection.focusNode || selection.isCollapsed) return
-  const anchor = capturePosition(root, selection.anchorNode, selection.anchorOffset)
-  const head = capturePosition(root, selection.focusNode, selection.focusOffset)
-  if (anchor && head) return { anchor, head }
-}
-
-export function isTextHit(root: HTMLElement, x: number, y: number) {
-  const hit = nativeCaret(root, x, y)
-  if (!hit || hit.node.nodeType !== Node.TEXT_NODE) return false
-  const range = root.ownerDocument.createRange()
-  range.setStart(hit.node, Math.max(0, hit.offset - 1))
-  range.setEnd(hit.node, Math.min(hit.node.textContent!.length, hit.offset + 1))
-  return Array.from(range.getClientRects()).some(rect =>
-    x >= rect.left - 2 && x <= rect.right + 2 && y >= rect.top && y <= rect.bottom,
-  )
-}
 
 export function captureSideCaret(root: HTMLElement, x: number, y: number): CaretAnchor | undefined {
   const bounds = root.getBoundingClientRect()

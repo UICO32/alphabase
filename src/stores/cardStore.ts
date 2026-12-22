@@ -2,7 +2,9 @@ import { create } from 'zustand'
 import { useCallback } from 'react'
 import { renderBlocksToHTML } from '../converters/renderBlocks'
 import { sanitizePreviewHTML } from '../converters/previewSanitizer'
-import { flushActiveSyncEngine } from '../sync/syncEngineRef'
+import { flushActiveSyncEngine, getActiveSyncEngine } from '../sync/syncEngineRef'
+import { globalCardToCardFile } from '../converters/cardConverter'
+import type { CardFile } from '../utils/workspace/types'
 import { useEditorHistoryStore } from './editorHistoryStore'
 import { useViewStore } from './viewStore'
 import { embeddingStore } from './embeddingStore'
@@ -54,8 +56,8 @@ function forgetCardPreview(cardId: string) {
   pendingPreviewRefreshes.delete(cardId)
 }
 
-// 块重排或标题层级变化后，退出编辑的第一帧就需要显示新布局。
-export function prepareLayoutPreview(content: string) {
+// 预热退出编辑后第一帧所用的正文预览。
+export function prepareCardPreview(content: string) {
   if (previewHTMLCache.has(content)) return
   const html = renderBlocksToHTML(content)
   sanitizePreviewHTML(html)
@@ -116,6 +118,8 @@ function dropStoredPreviewHTMLBatch(cards: Record<string, GlobalCard>): Record<s
 
 export interface GlobalCard {
   id: string
+  /** 新建随想首次展开前只在画板显示，收起已入库的卡片不会恢复此标记。 */
+  boardOnly?: boolean
   content: string
   color: CardColor
   createdAt: number
@@ -128,6 +132,7 @@ export interface GlobalCard {
   deletedAt?: number
   tags?: string[]
   flomoSlug?: string
+  markdownSource?: CardFile['markdownSource']
   sourceUrl?: string
   viewMode?: 'editor' | 'web'
   variant?: string
@@ -136,6 +141,10 @@ export interface GlobalCard {
   clipId?: string
   excerpt?: string
   coverImage?: string
+  assetKind?: CardFile['assetKind']
+  assetUrl?: string
+  referenceId?: string
+  referenceTitle?: string
   siteName?: string
   favicon?: string
   duration?: string
@@ -149,18 +158,25 @@ interface CardStore {
   cards: Record<string, GlobalCard>
   isLoaded: boolean
   addCard: (card: GlobalCard) => void
-  updateCard: (id: string, props: Partial<GlobalCard>) => void
+  updateCard: (id: string, props: Partial<GlobalCard>, options?: { preserveTime?: boolean }) => void
   deleteCard: (id: string) => void
   deleteCards: (ids: ReadonlySet<string>) => void
   softDeleteCard: (id: string) => void
   restoreCard: (id: string) => void
   importCards: (cards: Record<string, GlobalCard>) => void
+  persistImportedCards: (cards: Record<string, GlobalCard>, workspacePath: string) => Promise<{ failed: Record<string, string> }>
   loadCardsFromDB: (cards?: Record<string, GlobalCard>) => Promise<void>
   reloadFromDB: (cards?: Record<string, GlobalCard>) => Promise<void>
-  getPreviewHTML: (cardId: string) => string | undefined
+  getPreviewHTML: (cardId: string, options?: { requireCurrent?: boolean }) => string | undefined
   ensurePreviewHTMLBatch: (cardIds: string[]) => void
   schedulePreviewHTMLGeneration: () => void
   schedulePreviewHTMLRefresh: (cardId: string) => void
+}
+
+// Only suppress the synchronous subscription echo for these exact, already committed objects.
+const committedImports = new WeakSet<GlobalCard>()
+export function isCommittedImport(card: GlobalCard): boolean {
+  return committedImports.has(card)
 }
 
 export const useCardStore = create<CardStore>()(
@@ -175,13 +191,13 @@ export const useCardStore = create<CardStore>()(
       embeddingStore.getState().indexCardDebounced(card.id)
     },
 
-    updateCard: (id, props) => {
+    updateCard: (id, props, options) => {
       useEditorHistoryStore.getState().consumeUndoFlag(id)
       const contentOrTitleChanged = 'content' in props || 'title' in props
       set((state) => {
         const card = state.cards[id]
         if (!card) return state
-        const updated = { ...card, ...props, updatedAt: Date.now() }
+        const updated = { ...card, ...props, updatedAt: options?.preserveTime ? card.updatedAt : Date.now() }
         if ('content' in props) {
           updated.previewHTML = undefined
         }
@@ -229,6 +245,33 @@ export const useCardStore = create<CardStore>()(
       embeddingStore.getState().indexCardDebounced(id)
     },
 
+    persistImportedCards: async (cards, workspacePath) => {
+      const engine = getActiveSyncEngine()
+      const current = () => engine && engine === getActiveSyncEngine() && engine.getWorkspacePath() === workspacePath
+      const failed: Record<string, string> = {}
+      const saved: Record<string, GlobalCard> = {}
+      for (const [id, card] of Object.entries(cards)) {
+        try {
+          if (!engine || !current()) throw new Error('工作区已切换')
+          if (id !== card.id || get().cards[id]) throw new Error('卡片 ID 冲突')
+          await engine.persistNewCard(globalCardToCardFile(card))
+          saved[id] = card
+        } catch (error) {
+          failed[id] = error instanceof Error ? error.message : String(error)
+        }
+      }
+      if (current() && Object.keys(saved).length) {
+        const batch = Object.values(saved)
+        batch.forEach(card => committedImports.add(card))
+        try {
+          get().importCards(saved)
+        } finally {
+          batch.forEach(card => committedImports.delete(card))
+        }
+      }
+      return { failed }
+    },
+
     importCards: (cards) => {
       set((state) => {
         const merged = dropStoredPreviewHTMLBatch({ ...state.cards, ...cards })
@@ -259,7 +302,7 @@ export const useCardStore = create<CardStore>()(
       }
     },
 
-    getPreviewHTML: (cardId) => {
+    getPreviewHTML: (cardId, options) => {
       const card = get().cards[cardId]
       if (!card) return undefined
       // 1) card 上已持久化的 previewHTML 优先（来自本次运行的 schedulePreviewHTMLGeneration 预生成）
@@ -274,14 +317,14 @@ export const useCardStore = create<CardStore>()(
         return cached
       }
       // 3) 编辑中不重算预览：画布该卡片显示的是编辑器，预览在退出编辑后自然刷新
-      if (useViewStore.getState().editingCardId === cardId) {
+      if (!options?.requireCurrent && useViewStore.getState().editingCardId === cardId) {
         const last = lastPreviewByCard.get(cardId)
         if (last !== undefined) return last
       }
       // 3.5) 退出编辑后的后台刷新尚未完成：正文未再变化时先显示上一次预览，
       // 不在渲染期同步重算；内容已变化（如撤销）则落回正常计算，避免显示旧内容。
       const pendingRefresh = pendingPreviewRefreshes.get(cardId)
-      if (pendingRefresh && pendingRefresh.content === card.content) {
+      if (!options?.requireCurrent && pendingRefresh && pendingRefresh.content === card.content) {
         const last = lastPreviewByCard.get(cardId)
         if (last !== undefined) return last
       }

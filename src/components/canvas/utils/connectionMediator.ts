@@ -3,6 +3,7 @@ import type { ConnectionSnapCandidate } from './connectionSnap'
 export interface PendingConnection {
   sourceNodeId: string
   sourceHandleId: string
+  pointerStart?: { id: number; x: number; y: number }
 }
 
 export interface ConnectionRequest {
@@ -32,8 +33,8 @@ function notifyCardListeners(cardId: string) {
 }
 
 export const connectionMediator = {
-  start(sourceNodeId: string, sourceHandleId: string) {
-    pending = { sourceNodeId, sourceHandleId }
+  start(sourceNodeId: string, sourceHandleId: string, pointerStart?: PendingConnection['pointerStart']) {
+    pending = { sourceNodeId, sourceHandleId, pointerStart }
     _nearbyTargetId = null
     previewCandidate = null
     // Notify global listeners (isConnecting changed)
@@ -44,6 +45,13 @@ export const connectionMediator = {
 
   getPending(): PendingConnection | null {
     return pending
+  },
+
+  releasePointer(id: number) {
+    if (!pending || pending.pointerStart?.id !== id) return
+    const start = pending.pointerStart
+    delete pending.pointerStart
+    return start
   },
 
   clear() {
@@ -70,20 +78,12 @@ export const connectionMediator = {
   complete(
     targetNodeId: string,
     targetHandleId: string,
-    sourcePos?: { x: number; y: number },
-    sourceSize?: { w: number; h: number },
-    targetPos?: { x: number; y: number },
-    targetSize?: { w: number; h: number },
+    options?: { explicitTarget: boolean },
   ) {
-    if (!pending || !completeHandler) return false
-
-    void sourcePos
-    void sourceSize
-    void targetPos
-    void targetSize
+    if (!pending || !completeHandler || pending.sourceNodeId === targetNodeId) return false
     const snapped = previewCandidate?.targetNodeId === targetNodeId ? previewCandidate : null
     const sourceHandleId = snapped?.sourceHandleId ?? pending.sourceHandleId
-    const finalTargetHandleId = snapped?.targetHandleId ?? targetHandleId
+    const finalTargetHandleId = options?.explicitTarget ? targetHandleId : snapped?.targetHandleId ?? targetHandleId
 
     const prevSourceId = pending.sourceNodeId
     const prevTargetId = _nearbyTargetId
@@ -108,6 +108,9 @@ export const connectionMediator = {
 
   onComplete(handler: CompleteHandler) {
     completeHandler = handler
+    return () => {
+      if (completeHandler === handler) completeHandler = null
+    }
   },
 
   /**

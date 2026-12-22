@@ -7,7 +7,7 @@ import { useCardStore, useCard } from '../../stores/cardStore'
 import { emit } from '../../stores/eventBus'
 import { useIsDarkMode } from '../../hooks/useIsDarkMode'
 import { CollapseButton } from './SharedUI'
-import { GalleryVerticalEnd, FileText, ArrowLeftToLine, Globe, Loader2, Pencil } from 'lucide-react'
+import { GalleryVerticalEnd, FileText, ArrowLeftToLine, Globe, Loader2 } from 'lucide-react'
 import { WebviewPanel } from './WebviewPanel'
 import { CardEditorEntry } from '../editor/CardEditorEntry'
 import type { BlockNoteEditorHandle } from '../editor/BlockNoteEditor'
@@ -175,7 +175,6 @@ export function RightPanel({ integratedSurface = false, mode = 'wide', open, onO
   const activeTab = rightPanelActiveTab === 'card' && rightPanelCard ? 'card' : 'library'
   const tabCount = 1 + Number(!!rightPanelCard)
   const activeTabIndex = activeTab === 'card' ? 1 : 0
-  const tabWidth = tabCount === 2 ? 'w-[68px] px-1' : 'w-[84px]'
   const cardWebviewUrl = webviewSourceCardId === cardId ? webviewUrl : null
 
   return (
@@ -188,7 +187,7 @@ export function RightPanel({ integratedSurface = false, mode = 'wide', open, onO
         label="右侧工作区面板"
         triggerRef={expandButtonRef}
         panelRef={panelRef}
-        className={`flex flex-col ${integratedSurface ? 'workspace-integrated-panel' : 'glass-panel-large'}`}
+        className={`flex flex-col ${integratedSurface && mode !== 'narrow' ? 'workspace-integrated-panel' : 'glass-panel-large'}`}
         style={{ transition: isDragging.current ? 'none' : 'transform 0.2s cubic-bezier(0.4, 0, 0.2, 1)' }}
         onOpenChange={(nextOpen) => nextOpen ? openPanel() : closePanel()}
         onWheel={handleWheel}
@@ -202,7 +201,7 @@ export function RightPanel({ integratedSurface = false, mode = 'wide', open, onO
         />}
 
       <div data-right-panel-content className="flex h-full flex-col overflow-hidden rounded-[inherit]">
-      <div className="flex items-center justify-between px-3 py-2.5 transition-theme">
+      <div className="flex shrink-0 items-center justify-between px-3 py-2 transition-theme">
 	        <div
 	          className="segmented"
               role="tablist"
@@ -216,9 +215,9 @@ export function RightPanel({ integratedSurface = false, mode = 'wide', open, onO
 	            onClick={() => setRightPanelActiveTab('library')}
                 role="tab"
                 aria-selected={activeTab === 'library'}
-	            className={`segmented-item ${tabWidth} justify-center whitespace-nowrap ${activeTab === 'library' ? 'segmented-item-active' : ''}`}
+	            className={`segmented-item w-[84px] whitespace-nowrap ${activeTab === 'library' ? 'segmented-item-active' : ''}`}
 	          >
-	            <GalleryVerticalEnd size={14} />
+	            <GalleryVerticalEnd size={16} className="shrink-0" />
 	            卡片库
 	          </button>
 	          {rightPanelCard && (
@@ -226,9 +225,9 @@ export function RightPanel({ integratedSurface = false, mode = 'wide', open, onO
 	              onClick={() => setRightPanelActiveTab('card')}
 	              role="tab"
 	              aria-selected={activeTab === 'card'}
-	              className={`segmented-item ${tabWidth} justify-center whitespace-nowrap ${activeTab === 'card' ? 'segmented-item-active' : ''}`}
+	              className={`segmented-item w-[84px] whitespace-nowrap ${activeTab === 'card' ? 'segmented-item-active' : ''}`}
 	            >
-	              <FileText size={14} />
+	              <FileText size={16} className="shrink-0" />
 	              卡片
 	            </button>
 	          )}
@@ -236,7 +235,7 @@ export function RightPanel({ integratedSurface = false, mode = 'wide', open, onO
         <CollapseButton direction="right" onClick={closePanel} />
 	      </div>
 
-      <div className="flex-1 overflow-y-auto">
+      <div className={`min-h-0 flex-1 ${activeTab === 'library' ? 'overflow-y-auto' : 'overflow-hidden'}`}>
         {activeTab === 'library' ? (
           panelOpen && (
             <Suspense fallback={<CardLibrarySkeleton compact />}>
@@ -289,12 +288,9 @@ function ClipCardPanel({ cardId, mode, webviewUrl, setWebviewUrl }: {
   const workspacePath = useWorkspaceStore(s => s.currentWorkspace?.path)
   const isWebOnly = contentKind === 'web' || contentKind === 'video'
   const sourceUrl = card?.sourceUrl
-  const effectiveMode: RightPanelCardMode = isWebOnly
-    ? 'web'
-    : mode === 'web' && !sourceUrl
-      ? 'read'
-      : mode
-  const editable = effectiveMode === 'edit'
+  const webviewTarget = webviewUrl
+    || (sourceUrl ? (contentKind === 'video' ? getVideoEmbedUrl(sourceUrl) : sourceUrl) : null)
+  const showWebview = !!webviewTarget && (isWebOnly || mode === 'web')
 
   const handleChange = useCallback((content: string) => {
     updateCard(cardId, { content })
@@ -302,7 +298,7 @@ function ClipCardPanel({ cardId, mode, webviewUrl, setWebviewUrl }: {
 
   const flushCanvasEditor = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     const target = event.target
-    if (!editable || event.button !== 0 || !(target instanceof Element) || !target.closest('.ProseMirror')) return
+    if (showWebview || event.button !== 0 || !(target instanceof Element) || !target.closest('.ProseMirror')) return
     if (useViewStore.getState().canvasEditingCardId !== cardId) return
 
     // 画布与侧栏交接时先同步正文，让浏览器在最新内容中定位光标。
@@ -312,7 +308,7 @@ function ClipCardPanel({ cardId, mode, webviewUrl, setWebviewUrl }: {
       event.stopPropagation()
       editorRef.current?.focusAtCoords({ x: event.clientX, y: event.clientY })
     }
-  }, [cardId, editable])
+  }, [cardId, showWebview])
 
   const changeMode = (nextMode: RightPanelCardMode) => {
     emit('flush-card-editors', undefined)
@@ -335,55 +331,21 @@ function ClipCardPanel({ cardId, mode, webviewUrl, setWebviewUrl }: {
     )
   }
 
-  const webviewTarget = webviewUrl
-    || (sourceUrl ? (contentKind === 'video' ? getVideoEmbedUrl(sourceUrl) : sourceUrl) : null)
-  const showTextModes = !isWebOnly
-  const showWebMode = showTextModes && !!sourceUrl
-  const modeButtonClass = (active: boolean) =>
-    `segmented-item flex items-center gap-1 px-2.5 text-[11px] cursor-pointer ${active ? 'segmented-item-active' : ''}`
-  const hasHeader = showTextModes || contentKind === 'web'
+  const canSwitchWebview = !isWebOnly && !!sourceUrl
 
   return (
     <div className="flex flex-col h-full">
-      {hasHeader && (
-        <div className="flex flex-col gap-2.5 border-b border-line-default px-4 py-3">
-          {showTextModes && (
-            <div className="flex items-center justify-between gap-2">
-              <div className="segmented" role="tablist" aria-label="卡片视图">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={effectiveMode === 'read'}
-                  onClick={() => changeMode('read')}
-                  className={modeButtonClass(effectiveMode === 'read')}
-                >
-                  <FileText size={11} />
-                  阅读
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={effectiveMode === 'edit'}
-                  onClick={() => changeMode('edit')}
-                  className={modeButtonClass(effectiveMode === 'edit')}
-                >
-                  <Pencil size={11} />
-                  编辑
-                </button>
-                {showWebMode && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={effectiveMode === 'web'}
-                    onClick={() => changeMode('web')}
-                    className={modeButtonClass(effectiveMode === 'web')}
-                  >
-                    <Globe size={11} />
-                    网页
-                  </button>
-                )}
-              </div>
-            </div>
+      {(canSwitchWebview || contentKind === 'web') && (
+        <div className="flex shrink-0 flex-col gap-2 px-3 pb-2">
+          {canSwitchWebview && (
+            <button
+              type="button"
+              onClick={() => changeMode(showWebview ? 'edit' : 'web')}
+              className="action-icon-btn flex items-center gap-1 self-start rounded-md px-2 py-1 text-xs"
+            >
+              {showWebview ? <FileText size={14} /> : <Globe size={14} />}
+              {showWebview ? '返回正文' : '查看原网页'}
+            </button>
           )}
           {contentKind === 'web' && (
             <>
@@ -414,25 +376,24 @@ function ClipCardPanel({ cardId, mode, webviewUrl, setWebviewUrl }: {
         </div>
       )}
       <div
-        className={`right-panel-reader flex-1 ${effectiveMode === 'web' ? 'overflow-hidden p-0' : 'overflow-auto px-5 py-5'}`}
+        className={`right-panel-reader min-h-0 flex-1 ${showWebview ? 'overflow-hidden' : 'overflow-auto px-4 pb-4'}`}
         style={{
           '--editor-font-size': `${readerFontSize}px`,
           '--editor-line-height': String(readerLineHeight),
         } as CSSProperties}
         onPointerDownCapture={flushCanvasEditor}
       >
-        {effectiveMode === 'web' && webviewTarget ? (
+        {showWebview && webviewTarget ? (
           <WebviewPanel url={webviewTarget} embedded />
         ) : (
           <CardEditorEntry
-            key={`${cardId}-${editable ? 'edit' : 'read'}`}
             entryKey={cardId}
             cardId={cardId}
             editorRef={editorRef}
             content={card.content}
             previewHTML={card.previewHTML}
             onChange={handleChange}
-            editable={editable}
+            editable={!isWebOnly}
             theme={isDarkMode ? 'dark' : 'light'}
           />
         )}

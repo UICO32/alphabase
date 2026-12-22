@@ -187,7 +187,7 @@ export function SystemSettings() {
               min={13}
               max={20}
               step={1}
-              onValueChange={(value) => setReaderFontSize(value[0] ?? 15)}
+              onValueChange={(value) => setReaderFontSize(value[0] ?? 14)}
             />
             <span className="w-10 text-right text-xs tabular-nums text-fg-secondary">
               {readerFontSize}px
@@ -204,7 +204,7 @@ export function SystemSettings() {
               min={1.4}
               max={2.2}
               step={0.1}
-              onValueChange={(value) => setReaderLineHeight(value[0] ?? 1.7)}
+              onValueChange={(value) => setReaderLineHeight(value[0] ?? 1.6)}
             />
             <span className="w-10 text-right text-xs tabular-nums text-fg-secondary">
               {readerLineHeight.toFixed(1)}

@@ -1,7 +1,7 @@
 import { memo, useState, useEffect, useCallback, useContext, useRef } from 'react'
 import { NodeResizeControl, useReactFlow, useStore, type NodeProps } from '@xyflow/react'
 import type { Node } from '@xyflow/react'
-import { Copy, Play } from 'lucide-react'
+import { Copy, Play, ScanText } from 'lucide-react'
 import { CardHandles } from './card/CardHandles'
 import { MultiSelectContext } from './utils/multiSelectContext'
 import { showToast } from '../../utils/toast'
@@ -9,10 +9,26 @@ import type { MediaNodeData } from '../../types/card'
 import { selectMediaVariant } from '../../media/selectMediaVariant'
 import { useMediaPlaybackStore } from '../../stores/mediaPlaybackStore'
 import { useDecodedImageUrl } from '../../hooks/useDecodedImageUrl'
+import { isMediaUrl } from '../../media/mediaUrl'
+import { ImageOcrDialog } from '../ui/ImageOcrDialog'
 
 type MediaNodeType = Node<MediaNodeData, 'media'>
 
 const MAX_WIDTH = 800
+
+const imageActionStyle: React.CSSProperties = {
+  width: 28,
+  height: 28,
+  borderRadius: 6,
+  border: 'none',
+  background: 'rgba(255,255,255,0.9)',
+  boxShadow: '0 1px 4px rgba(0,0,0,0.15)',
+  color: 'var(--fg-secondary)',
+  cursor: 'pointer',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+}
 
 async function copyImageAsPng(url: string) {
   try {
@@ -42,6 +58,7 @@ export const MediaNode = memo(({ id, data, selected, width: nodeWidth }: NodePro
   const { setNodes } = useReactFlow()
   const [loaded, setLoaded] = useState(() => data.type === 'video' || Boolean(data.width && data.height))
   const [hovered, setHovered] = useState(false)
+  const [ocrOpen, setOcrOpen] = useState(false)
   const videoActivated = useMediaPlaybackStore((state) => state.activeNodeId === id)
   const activateVideo = useMediaPlaybackStore((state) => state.activate)
   const deactivateVideo = useMediaPlaybackStore((state) => state.deactivate)
@@ -156,29 +173,23 @@ export const MediaNode = memo(({ id, data, selected, width: nodeWidth }: NodePro
         />
       ))}
       {(hovered || selected) && data.type === 'image' && (
-        <button
-          onClick={handleCopy}
-          style={{
-            position: 'absolute',
-            top: '6px',
-            right: '6px',
-            width: '28px',
-            height: '28px',
-            borderRadius: '6px',
-            border: 'none',
-            background: 'rgba(255,255,255,0.9)',
-            boxShadow: '0 1px 4px rgba(0,0,0,0.15)',
-            color: 'var(--fg-secondary)',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 10,
-          }}
-          title="复制为图片"
-        >
-          <Copy size={14} />
-        </button>
+        <div style={{ position: 'absolute', top: 6, right: 6, display: 'flex', gap: 4, zIndex: 10 }}>
+          {window.electronAPI?.ocr && isMediaUrl(data.url) && (
+            <button
+              type="button"
+              className="nodrag nopan"
+              style={imageActionStyle}
+              aria-label="识别文字"
+              title="识别文字"
+              onClick={(event) => { event.stopPropagation(); setOcrOpen(true) }}
+            >
+              <ScanText size={14} />
+            </button>
+          )}
+          <button onClick={handleCopy} style={imageActionStyle} title="复制为图片">
+            <Copy size={14} />
+          </button>
+        </div>
       )}
       {data.type === 'video' ? (
         videoActivated ? (
@@ -255,6 +266,9 @@ export const MediaNode = memo(({ id, data, selected, width: nodeWidth }: NodePro
         </>
       )}
       <CardHandles />
+      {ocrOpen && data.type === 'image' && (
+        <ImageOcrDialog key={data.url} media={data.url} name={data.name} onClose={() => setOcrOpen(false)} />
+      )}
     </div>
   )
 })

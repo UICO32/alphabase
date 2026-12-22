@@ -13,6 +13,7 @@ import {
 
 interface OutcomeMenuProps {
   cardId: string
+  onOpenChange?: (open: boolean) => void
 }
 
 /**
@@ -21,7 +22,7 @@ interface OutcomeMenuProps {
  * - 未标记：弹出问题列表，选择即标记
  * - 已标记：显示所属问题（可转移）+ 「移出成果」
  */
-export const OutcomeMenu = memo(function OutcomeMenu({ cardId }: OutcomeMenuProps) {
+export const OutcomeMenu = memo(function OutcomeMenu({ cardId, onOpenChange }: OutcomeMenuProps) {
   const activeBoardId = useBoardStore((s) => s.activeBoardId)
   const project = useProjectStore((s) => (activeBoardId ? s.projects[activeBoardId] : undefined))
   const isDarkMode = useThemeStore((s) => s.isDarkMode)
@@ -45,7 +46,7 @@ export const OutcomeMenu = memo(function OutcomeMenu({ cardId }: OutcomeMenuProp
   const menuStyle = { backgroundColor: isDarkMode ? '#242426' : '#FFFFFF' }
 
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
         <button
           type="button"

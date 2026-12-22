@@ -45,10 +45,10 @@ interface TopographyControlsProps {
 }
 
 export function TopographyControls({ peaks, cardCount, days, needModel, isDark, colors: C }: TopographyControlsProps) {
-  const { downloading, downloadProgress, downloadModel, indexing, startIndexing, progress, total } = useEmbeddingStore()
+  const { indexing, startIndexing, progress, total } = useEmbeddingStore()
 
   const handleRefresh = () => {
-    if (indexing || downloading) return
+    if (indexing) return
     void startIndexing()
   }
 
@@ -60,7 +60,7 @@ export function TopographyControls({ peaks, cardCount, days, needModel, isDark, 
       {/* Only the topography controls use this fallback. Keep it off the canvas startup path. */}
       <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Oswald:wght@200;400;500;600;700&display=swap" />
       {/* Top-center data dashboard + manual index button */}
-      {(!needModel && !downloading) && (
+      {!needModel && (
       <div style={{
         position: 'absolute', top: 24, left: '50%', transform: 'translateX(-50%)',
         zIndex: 10, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12,
@@ -74,7 +74,7 @@ export function TopographyControls({ peaks, cardCount, days, needModel, isDark, 
           <Stat value={days} label="天记录" />
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, pointerEvents: 'auto' }}>
-          <button onClick={handleRefresh} disabled={indexing || downloading}
+          <button onClick={handleRefresh} disabled={indexing}
             style={{
               display: 'flex', alignItems: 'center', gap: 6,
               background: indexing ? 'rgba(20,20,20,0.5)' : '#0a0a0a',
@@ -103,8 +103,7 @@ export function TopographyControls({ peaks, cardCount, days, needModel, isDark, 
         </div>
       </div>
       )}
-      {/* Model download overlay */}
-      {(needModel || downloading) && (
+      {needModel && (
         <div style={{
           position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
           zIndex: 10, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16,
@@ -116,23 +115,8 @@ export function TopographyControls({ peaks, cardCount, days, needModel, isDark, 
             向量模型未就绪
           </div>
           <div style={{ fontSize: 12, lineHeight: 1.6, color: isDark ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.5)' }}>
-            3D 地形图需要本地向量模型来聚类卡片。下载模型（约 120MB）后即可自动索引。
+            3D 地形图需要本地向量模型来聚类卡片。请在设置中重试加载向量模型。
           </div>
-          <button onClick={() => void downloadModel()} disabled={downloading}
-            style={{
-              display: 'flex', alignItems: 'center', gap: 6,
-              background: downloading ? 'rgba(20,20,20,0.5)' : '#0a0a0a',
-              color: '#fff', border: 'none', borderRadius: 999, padding: '10px 20px',
-              cursor: downloading ? 'wait' : 'pointer',
-              fontFamily: DIN_FONT, fontSize: 12, fontWeight: 500,
-            }}>
-            {downloading ? `下载中 ${Math.round(downloadProgress || 0)}%` : '下载模型'}
-          </button>
-          {downloading && (
-            <div style={{ width: 220, height: 4, background: 'rgba(255,255,255,0.12)', borderRadius: 2, overflow: 'hidden' }}>
-              <div style={{ width: `${Math.round(downloadProgress || 0)}%`, height: '100%', background: C.compassColor, transition: 'width .3s ease' }} />
-            </div>
-          )}
         </div>
       )}
     </>

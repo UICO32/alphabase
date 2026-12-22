@@ -54,14 +54,17 @@ test('card library controls wrap without collapsing labels vertically', async ({
   await enterWorkspaceShell(page)
   await page.getByRole('button', { name: '打开右侧面板' }).click()
 
-  const recent = page.getByRole('button', { name: '最近修改' })
-  const relevance = page.getByRole('button', { name: '相关性' })
-  const sync = page.getByTestId('card-library-flomo-sync')
-  await expect(recent).toBeVisible()
-  await expect(relevance).toBeVisible()
-  await expect(sync).toBeVisible()
+  const track = page.getByTestId('card-library-control-track')
+  const header = page.getByTestId('card-library-header')
+  const notes = header.getByRole('button', { name: '笔记', exact: true })
+  const assets = header.getByRole('button', { name: '素材', exact: true })
+  const filter = track.getByRole('button', { name: '筛选与排序' })
+  await expect(notes).toBeVisible()
+  await expect(assets).toBeVisible()
+  await expect(filter).toBeVisible()
+  await expect(header.getByTestId('card-library-count')).toBeVisible()
 
-  const geometry = await Promise.all([recent, relevance, sync].map(async (locator) => {
+  const geometry = await Promise.all([notes, assets].map(async (locator) => {
     const box = await locator.boundingBox()
     return {
       box,
@@ -72,11 +75,15 @@ test('card library controls wrap without collapsing labels vertically', async ({
   for (const control of geometry) {
     expect(control.whiteSpace).toBe('nowrap')
   }
-  for (const labeledControl of geometry.slice(0, 2)) {
+  for (const labeledControl of geometry) {
     expect(labeledControl.box!.width).toBeGreaterThan(labeledControl.box!.height)
   }
-  expect(geometry[2].box!.width).toBe(geometry[2].box!.height)
-  expect(Math.abs(geometry[2].box!.y - geometry[0].box!.y)).toBeLessThanOrEqual(1)
+  const centerY = ({ y, height }: { y: number; height: number }) => y + height / 2
+  expect(Math.abs(centerY(geometry[1].box!) - centerY(geometry[0].box!))).toBeLessThanOrEqual(1)
+
+  await filter.click()
+  await expect(page.getByRole('button', { name: '最近修改', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /相关性/ })).toHaveCount(0)
 })
 
 test('narrow card library drag reaches the canvas through the drawer overlay', async ({ page }) => {
@@ -94,7 +101,8 @@ test('narrow card library drag reaches the canvas through the drawer overlay', a
   await page.keyboard.press('Escape')
   const addedNode = canvasNodes.last()
   await addedNode.hover()
-  await page.getByTitle('更多操作').click()
+  // The canvas toolbar can extend beyond the narrow viewport.
+  await page.getByTitle('更多操作').press('Enter')
   await page.getByRole('menuitem', { name: '移出白板' }).click()
   await expect(canvasNodes).toHaveCount(initialNodeCount)
 

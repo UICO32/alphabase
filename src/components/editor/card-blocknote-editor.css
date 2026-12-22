@@ -185,9 +185,13 @@
 }
 
 .card-body-text :is(.card-blocknote-editor, .card-preview-native) {
-  --card-h1: 1.8em;
-  --card-h2: 1.45em;
-  --card-h3: 1.15em;
+  --card-h1: 1.45em;
+  --card-h2: 1.15em;
+  --card-h3: 1em;
+}
+
+.card-body-text :is(.card-blocknote-editor, .card-preview-native) .bn-block-outer {
+  line-height: var(--content-line-height, 1.6);
 }
 
 .card-body-text [data-content-type="heading"],
@@ -224,11 +228,6 @@
   white-space: break-spaces;
 }
 
-.card-body-text .card-preview-native :is(.bn-inline-content:not(table), td > p, th > p) {
-  user-select: text;
-  cursor: text;
-}
-
 /* 编辑器用 trailingBreak 撑起空行；预览补相同的行盒，不向正文写入字符。 */
 .card-preview-native :is(.bn-inline-content, td > p, th > p):not(table):is(:empty, :has(> br:last-child))::after {
   content: '\200b';
@@ -250,12 +249,31 @@
   height: 14px;
 }
 
-/* Keep the number and period on the same line even when the body wraps. */
-.card-blocknote-editor .bn-block-content[data-content-type="numberedListItem"]::before,
-.card-preview-native .bn-block-content[data-content-type="numberedListItem"]::before {
+/* 列表项目共用标记宽度，换行与首行正文对齐。 */
+:is(.card-blocknote-editor, .card-preview-native) .bn-block-content:is([data-content-type="bulletListItem"], [data-content-type="numberedListItem"]) {
+  gap: 0.4em;
+  padding-block: 0.08em;
+}
+
+:is(.card-blocknote-editor, .card-preview-native) .bn-block-content:is([data-content-type="bulletListItem"], [data-content-type="numberedListItem"])::before {
   flex-shrink: 0;
+  min-inline-size: 1.15em;
+  block-size: 1lh;
+  margin: 0;
   overflow-wrap: normal;
+  text-align: center;
   white-space: nowrap;
+  color: var(--fg-secondary);
+}
+
+:is(.card-blocknote-editor, .card-preview-native) .bn-block-content[data-content-type="bulletListItem"]::before {
+  /* BlockNote 按嵌套层级使用不同字形。用圆点图形固定视觉大小与基线位置。 */
+  content: '' !important;
+  background: radial-gradient(circle closest-side, currentColor 0 85%, transparent 100%) center / 0.44em 0.44em no-repeat;
+}
+
+:is(.card-blocknote-editor, .card-preview-native) .bn-block-content:is([data-content-type="bulletListItem"], [data-content-type="numberedListItem"]) > .bn-inline-content {
+  min-inline-size: 0;
 }
 
 /* ─── 引用块：编辑/预览统一样式（覆盖 BlockNote 硬编码灰，暗色下可见且两边一致）─── */
@@ -281,12 +299,15 @@
 .card-preview-native .bn-block-content[data-content-type="checkListItem"]::before {
   content: none;
 }
-.card-blocknote-editor .bn-block-content[data-content-type="checkListItem"] input,
-.card-preview-native .bn-block-content[data-content-type="checkListItem"] input {
-  margin: 0;
+.card-blocknote-editor .bn-block-content[data-content-type="checkListItem"] > div > div > input[type="checkbox"],
+.card-preview-native .bn-block-content[data-content-type="checkListItem"] > input[type="checkbox"] {
+  display: block;
+  font: inherit;
+  inline-size: 1em;
+  block-size: 1em;
+  margin: max(0px, calc((1lh - 1em) / 2)) 0 0;
   flex-shrink: 0;
   accent-color: var(--brand);
-  vertical-align: top;
 }
 /* 编辑态 node view 的 flex 容器默认 stretch，input（inline-block）会被基线对齐
    压低约 2px；强制顶部对齐，并给 input 容器与文本之间补 0.5em 间隙
@@ -357,21 +378,21 @@
 
 /* 右侧面板阅读/编辑共用字号与行距，避免两套视图切换时跳变 */
 .right-panel-reader {
-  font-size: var(--editor-font-size, 15px);
-  line-height: var(--editor-line-height, 1.7);
+  font-size: var(--editor-font-size, 14px);
+  line-height: var(--editor-line-height, 1.6);
 }
 .right-panel-reader .card-editor-entry,
 .right-panel-reader .card-preview-native,
 .right-panel-reader .card-blocknote-editor,
 .right-panel-reader .bn-editor,
 .right-panel-reader .ProseMirror {
-  font-size: var(--editor-font-size, 15px) !important;
-  line-height: var(--editor-line-height, 1.7) !important;
+  font-size: var(--editor-font-size, 14px) !important;
+  line-height: var(--editor-line-height, 1.6) !important;
 }
 .right-panel-reader .bn-block-outer,
 .right-panel-reader .bn-block-content,
 .right-panel-reader .bn-inline-content {
-  line-height: var(--editor-line-height, 1.7) !important;
+  line-height: var(--editor-line-height, 1.6) !important;
 }
 
 /* Remove interactive states (selection highlight, drag cursor, etc.) */
@@ -385,16 +406,6 @@
 .bn-formatting-toolbar {
   z-index: var(--z-modal) !important;
 }
-
-/* ─── CardLibraryView text preview: reset BlockNote block styles for plain text flow ─── */
-
-.card-library-preview .bn-block-content { display: block !important; padding: 0 !important; }
-.card-library-preview .bn-block-content[data-content-type=heading] { font-size: inherit !important; font-weight: 600 !important; }
-.card-library-preview .bn-block-content[data-content-type=quote] { border-left: none !important; padding-left: 0 !important; font-style: normal !important; }
-.card-library-preview .bn-block-content[data-content-type=codeBlock] { background: transparent !important; padding: 0 !important; border-radius: 0 !important; }
-.card-library-preview .bn-inline-content { display: inline !important; }
-.card-library-preview .bn-block-group { margin-left: 0 !important; }
-.card-library-preview .bn-block-outer { margin: 0 !important; }
 
 /* ─── 文本注释编辑器 (annotation-editor) 专用样式 ───
    单段落、透明背景、紧凑 padding，与卡片编辑器区分 */

@@ -1,6 +1,28 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { useLibraryStore } from './libraryStore'
 
+describe('libraryStore tag filters', () => {
+  beforeEach(() => useLibraryStore.getState().setTagFilter(null))
+
+  it('toggles individual tags and leaves the remaining selection in order', () => {
+    const { toggleTagFilter } = useLibraryStore.getState()
+    toggleTagFilter('学习')
+    toggleTagFilter('设计')
+    toggleTagFilter('研究')
+    toggleTagFilter('设计')
+    expect(useLibraryStore.getState().tagFilters).toEqual(['学习', '研究'])
+  })
+
+  it('replaces the selection when opened from a single tag and clears it on reset', () => {
+    const { toggleTagFilter, setTagFilter } = useLibraryStore.getState()
+    toggleTagFilter('学习')
+    toggleTagFilter('研究')
+    setTagFilter('设计')
+    expect(useLibraryStore.getState().tagFilters).toEqual(['设计'])
+    setTagFilter(null)
+    expect(useLibraryStore.getState().tagFilters).toEqual([])
+  })
+})
 
 describe('libraryStore related sort lifecycle', () => {
   beforeEach(() => {

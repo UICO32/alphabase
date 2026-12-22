@@ -21,8 +21,9 @@ interface LibraryStore {
   webviewSourceCardId: string | null
   setWebviewUrl: (url: string | null, cardId?: string | null) => void
 
-  tagFilter: string | null
+  tagFilters: string[]
   setTagFilter: (tag: string | null) => void
+  toggleTagFilter: (tag: string) => void
 
   zoom: number
   setZoom: (zoom: number) => void
@@ -54,17 +55,17 @@ export const useLibraryStore = create<LibraryStore>()(
     searchMode: 'hybrid',
     webviewUrl: null,
     webviewSourceCardId: null,
-    tagFilter: null,
+    tagFilters: [],
     zoom: 1,
     isZoomPreviewVisible: false,
     previewZoomThreshold: 0.55,
     panOnScroll: false,
     setPanOnScroll: (panOnScroll) => set({ panOnScroll }),
-    readerFontSize: 15,
+    readerFontSize: 14,
     setReaderFontSize: (readerFontSize) => set({
       readerFontSize: Math.min(20, Math.max(13, readerFontSize)),
     }),
-    readerLineHeight: 1.7,
+    readerLineHeight: 1.6,
     setReaderLineHeight: (readerLineHeight) => set({
       readerLineHeight: Math.min(2.2, Math.max(1.4, readerLineHeight)),
     }),
@@ -103,7 +104,12 @@ export const useLibraryStore = create<LibraryStore>()(
       return { webviewUrl: url, webviewSourceCardId }
     }),
 
-    setTagFilter: (tag) => set({ tagFilter: tag }),
+    setTagFilter: (tag) => set({ tagFilters: tag ? [tag] : [] }),
+    toggleTagFilter: (tag) => set(({ tagFilters }) => ({
+      tagFilters: tagFilters.includes(tag)
+        ? tagFilters.filter(selected => selected !== tag)
+        : [...tagFilters, tag],
+    })),
 
     setZoom: (zoom) => set({ zoom }),
     setZoomPreviewVisible: (visible) => set((state) => (
@@ -115,6 +121,15 @@ export const useLibraryStore = create<LibraryStore>()(
     setTransform: (transform) => set({ transform }),
   }), {
     name: 'hepta-library-ui-prefs',
+    version: 1,
+    migrate: (stored, version) => {
+      const prefs = stored as Pick<LibraryStore, 'previewZoomThreshold' | 'panOnScroll' | 'readerFontSize' | 'readerLineHeight' | 'contentFontFamily'>
+      // 旧版会自动保存默认组合。保留其他手动设置的字号和行距。
+      if (version === 0 && prefs.readerFontSize === 15 && prefs.readerLineHeight === 1.7) {
+        return { ...prefs, readerFontSize: 14, readerLineHeight: 1.6 }
+      }
+      return prefs
+    },
     partialize: (state) => ({
       previewZoomThreshold: state.previewZoomThreshold,
       panOnScroll: state.panOnScroll,

@@ -41,6 +41,7 @@ export interface BoardEdge {
   type: 'connection'
   sourceHandle?: string
   targetHandle?: string
+  data?: import('../../types/connection').ConnectionEdgeData
 }
 
 export interface BoardViewport {
@@ -74,6 +75,7 @@ export interface BoardSnapshot {
 
 export interface CardFile {
   id: string
+  boardOnly?: boolean
   title: string
   color: string
   variant?: string
@@ -87,11 +89,17 @@ export interface CardFile {
   deletedAt?: number
   sourceUrl?: string
   flomoSlug?: string
+  markdownSource?: { relativePath: string; archivePath: string; fingerprint: string }
   contentKind?: 'article' | 'web' | 'video'
   layout?: 'wide' | 'standard' | 'square'
   clipId?: string
   excerpt?: string
   coverImage?: string
+  assetKind?: 'image' | 'pdf' | 'file' | 'web' | 'video'
+  assetUrl?: string
+  /** 引用只保存来源身份及删除后的标题回退，不复制来源正文。 */
+  referenceId?: string
+  referenceTitle?: string
   siteName?: string
   favicon?: string
   duration?: string

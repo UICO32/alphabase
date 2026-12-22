@@ -1,3 +1,9 @@
+@font-face {
+  font-family: 'Smiley Sans';
+  src: url('../../../assets/fonts/SmileySans-Oblique.ttf.woff2') format('woff2');
+  font-display: swap;
+}
+
 .annotation-add {
   display: flex;
   align-items: center;
@@ -6,7 +12,7 @@
   background: var(--surface-card, white);
   color: var(--fg-primary);
   padding: 7px 12px;
-  border: 1px solid var(--line-default);
+  border: 0;
   box-shadow: 0 2px 8px #11182714;
   font-size: 13px;
   cursor: pointer;
@@ -14,24 +20,22 @@
 .annotation-add:hover { color: #2584ed; }
 .annotation-anchor {
   position: absolute;
-  top: 100%;
-  left: 50%;
-  transform: translate(-50%, -30%);
+  bottom: calc(100% + 6px);
+  left: 0;
   width: max-content;
-  max-width: 88%;
+  max-width: 100%;
   z-index: 12;
 }
 .annotation-pill {
   display: block;
   box-sizing: border-box;
   max-width: 100%;
-  padding: 8px 16px;
-  border: 1px solid transparent;
-  border-radius: 11px;
-  font-size: 16px;
-  font-weight: 650;
-  line-height: 22px;
-  box-shadow: 0 3px 9px #10182820;
+  padding: 3px 6px 3px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--fg-primary);
+  font: 400 21px/1.35 'Smiley Sans', sans-serif;
+  text-align: left;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -42,7 +46,8 @@ input.annotation-pill {
   width: 230px;
   cursor: text;
   outline: 2px solid #4387ff;
-  text-align: center;
+  border-radius: 5px;
+  caret-color: var(--fg-primary);
 }
 input.annotation-pill::placeholder { color: currentColor; opacity: .85; }
 .annotation-ghost {

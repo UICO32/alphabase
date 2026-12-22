@@ -43,19 +43,21 @@ export function createClipCard(url: string, workspacePath?: string): string {
 
 export async function fillClipMeta(cardId: string, url: string, workspacePath?: string): Promise<void> {
   try {
+    const original = useCardStore.getState().cards[cardId]
     const meta = await clipMeta(url, workspacePath)
     const current = useCardStore.getState().cards[cardId]
-    if (!current) return
+    if (!current || current.deletedAt || current.sourceUrl !== url || current.contentKind === 'article') return
+    if (workspacePath && useWorkspaceStore.getState().currentWorkspace?.path !== workspacePath) return
     const nextKind = current.contentKind === 'web' && meta.contentKind === 'video' ? 'video' : current.contentKind
     useCardStore.getState().updateCard(cardId, {
-      title: meta.title || getHostname(url),
+      ...(current.title === original?.title && { title: meta.title || current.title || getHostname(url) }),
       excerpt: meta.excerpt || current.excerpt || '',
       coverImage: meta.coverImage,
       siteName: meta.siteName || current.siteName || getHostname(url),
       favicon: meta.favicon,
       duration: meta.duration,
       ...(nextKind ? { contentKind: nextKind } : {}),
-    })
+    }, { preserveTime: true })
   } catch {
     // 元数据失败不破坏卡片：保留域名标题，用户仍可打开网页或手动抽正文。
   }

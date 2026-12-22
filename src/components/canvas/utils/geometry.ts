@@ -62,28 +62,6 @@ export const Vec = {
   },
 }
 
-export function lineIntersects(a1: IVec, a2: IVec, b1: IVec, b2: IVec): IVec | null {
-  const d = (a1[0] - a2[0]) * (b1[1] - b2[1]) - (a1[1] - a2[1]) * (b1[0] - b2[0])
-  if (d === 0) return null
-  const x =
-    ((a1[0] * a2[1] - a1[1] * a2[0]) * (b1[0] - b2[0]) -
-      (a1[0] - a2[0]) * (b1[0] * b2[1] - b1[1] * b2[0])) /
-    d
-  const y =
-    ((a1[0] * a2[1] - a1[1] * a2[0]) * (b1[1] - b2[1]) -
-      (a1[1] - a2[1]) * (b1[0] * b2[1] - b1[1] * b2[0])) /
-    d
-
-  const within = (v: number, a: number, b: number) =>
-    (v >= a && v <= b) || (v >= b && v <= a)
-
-  if (within(x, a1[0], a2[0]) && within(x, b1[0], b2[0]) &&
-      within(y, a1[1], a2[1]) && within(y, b1[1], b2[1])) {
-    return [x, y]
-  }
-  return null
-}
-
 export function edgePointOnRect(
   rx: number, ry: number, rw: number, rh: number,
   cx: number, cy: number,

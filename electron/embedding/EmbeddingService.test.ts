@@ -1,8 +1,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CURRENT_INDEX_VERSION, CURRENT_MODEL_VERSION, EmbeddingService } from './EmbeddingService'
+import { extractEmbeddingText } from './textExtractor'
 
 const tempPaths: string[] = []
 
@@ -10,7 +12,7 @@ function vectorStore(docs: Record<string, unknown>, overrides: Record<string, un
   return {
     indexVersion: CURRENT_INDEX_VERSION,
     modelVersion: CURRENT_MODEL_VERSION,
-    dimensions: 256,
+    dimensions: 512,
     docs,
     ...overrides,
   }
@@ -20,18 +22,173 @@ afterEach(() => {
   for (const path of tempPaths.splice(0)) rmSync(path, { recursive: true, force: true })
 })
 
+describe('EmbeddingService passage index', () => {
+  function workspace() {
+    const path = mkdtempSync(join(tmpdir(), 'abase-embedding-passages-'))
+    tempPaths.push(path)
+    const vectorsPath = join(path, '.vectors')
+    mkdirSync(vectorsPath)
+    mkdirSync(join(path, 'cards'))
+    return { path, vectorsPath, cardPath: join(path, 'cards', 'card1.json') }
+  }
+
+  function document(first = 'Opening paragraph', second = 'Search target') {
+    return JSON.stringify([
+      { id: 'first', type: 'paragraph', content: [{ type: 'text', text: first }] },
+      { id: 'second', type: 'paragraph', content: [{ type: 'text', text: second }] },
+    ])
+  }
+
+  function mockModel(service: EmbeddingService) {
+    const mock = service as unknown as {
+      session: object
+      tokenizer: object
+      encodeText: (text: string) => Promise<number[]>
+      encodeBatch: (texts: string[], query?: boolean) => Promise<number[][]>
+    }
+    mock.session = {}
+    mock.tokenizer = {}
+    return {
+      encodeText: vi.spyOn(mock, 'encodeText').mockResolvedValue([0, 1]),
+      encodeBatch: vi.spyOn(mock, 'encodeBatch').mockImplementation(async (texts) => (
+        texts.map(text => (text === 'Search target' || text === 'target') ? [1, 0] : [0, 1])
+      )),
+    }
+  }
+
+  it('saves a workspace batch once and rejects stale workspace requests', async () => {
+    const { path, cardPath } = workspace()
+    const card = JSON.stringify({ title: 'Card title', content: document() })
+    writeFileSync(cardPath, card)
+    writeFileSync(join(path, 'cards', 'card2.json'), card)
+    const service = new EmbeddingService()
+    await service.init(path, join(path, 'missing-model'))
+    mockModel(service)
+    const save = vi.spyOn(service as unknown as { saveChanges(): void }, 'saveChanges')
+    await expect(service.indexCards(path, ['card1', 'card2'])).resolves.toEqual([
+      { success: true, changed: true }, { success: true, changed: true },
+    ])
+    expect(save).toHaveBeenCalledTimes(1)
+    await expect(service.indexCards(join(path, 'other'), ['card1'])).rejects.toThrow()
+  })
+
+  it('backfills legacy cards, restores persisted matches, and re-encodes only edited passages', async () => {
+    const { path, vectorsPath, cardPath } = workspace()
+    const card = { title: 'Card title', content: document() }
+    const writeCard = () => writeFileSync(cardPath, JSON.stringify(card))
+    writeCard()
+    const cached = vectorStore({ card1: {
+      id: 'card1', vector: [0, 1], fields: { title: card.title, modality: 'text' },
+      contentHash: createHash('sha256').update(extractEmbeddingText(card.content, card.title)).digest('hex'),
+    } })
+    const cardIndexPath = join(vectorsPath, 'vectors.json')
+    writeFileSync(cardIndexPath, JSON.stringify(cached))
+
+    const service = new EmbeddingService()
+    await service.init(path, join(path, 'missing-model'))
+    const model = mockModel(service)
+    expect(await service.indexAll()).toMatchObject({ newIndexed: 0, skipped: 1, indexedCount: 1 })
+    expect(model.encodeText).not.toHaveBeenCalled()
+    expect(model.encodeBatch).toHaveBeenCalledTimes(1)
+    expect(model.encodeBatch).toHaveBeenCalledWith(['Opening paragraph', 'Search target'])
+    expect(readFileSync(cardIndexPath, 'utf-8')).toBe(JSON.stringify(cached))
+
+    const restarted = new EmbeddingService()
+    await restarted.init(path, join(path, 'missing-model'))
+    const restartedModel = mockModel(restarted)
+    expect(await restarted.searchByText('target')).toEqual([{
+      cardId: 'card1', score: 1, modality: 'text',
+      matches: [{ blockId: 'second', text: 'Search target', score: 1 }],
+    }])
+    expect(await restarted.search('card1')).toEqual([])
+    restartedModel.encodeBatch.mockClear()
+
+    card.content = document('Edited opening')
+    writeCard()
+    expect(await restarted.indexCard('card1')).toEqual({ indexed: true, changed: true })
+    expect(restartedModel.encodeBatch).toHaveBeenCalledTimes(1)
+    expect(restartedModel.encodeBatch).toHaveBeenCalledWith(['Edited opening'])
+    expect(restartedModel.encodeText).toHaveBeenCalledTimes(1)
+    expect(await restarted.indexCard('card1')).toEqual({ indexed: true, changed: false })
+    expect(restartedModel.encodeBatch).toHaveBeenCalledTimes(1)
+
+    expect(restarted.removeVector('card1')).toBe(true)
+    expect(await restarted.searchByText('target')).toEqual([])
+    expect(JSON.parse(readFileSync(join(vectorsPath, 'paragraphs.json'), 'utf-8')).docs).toEqual({})
+  })
+
+  it('discards passage inference after cancellation or a workspace switch', async () => {
+    const first = workspace()
+    const second = workspace()
+    writeFileSync(first.cardPath, JSON.stringify({ title: 'Old workspace', content: document() }))
+    const service = new EmbeddingService()
+    await service.init(first.path, join(first.path, 'missing-model'))
+    const model = mockModel(service)
+
+    async function duringInference(action: () => void | Promise<unknown>) {
+      let release: (vectors: number[][]) => void = () => {}
+      let started: () => void = () => {}
+      const waiting = new Promise<void>(resolve => { started = resolve })
+      model.encodeBatch.mockImplementationOnce(() => new Promise(resolve => {
+        release = resolve
+        started()
+      }))
+      const indexing = service.indexAll()
+      await waiting
+      await action()
+      release([[0, 1], [1, 0]])
+      expect(await indexing).toMatchObject({ indexedCount: 0, newIndexed: 0 })
+      expect(await service.searchByText('target')).toEqual([])
+    }
+
+    await duringInference(() => service.cancel())
+    await duringInference(() => service.init(second.path, join(second.path, 'missing-model')))
+  })
+
+  it('keeps card vectors on a passage error and removes passages for empty or deleted cards', async () => {
+    const { path, vectorsPath, cardPath } = workspace()
+    const card = { title: '', content: document() }
+    writeFileSync(cardPath, JSON.stringify(card))
+    const service = new EmbeddingService()
+    await service.init(path, join(path, 'missing-model'))
+    const model = mockModel(service)
+    model.encodeBatch.mockRejectedValueOnce(new Error('Batch inference failed'))
+    model.encodeBatch.mockRejectedValueOnce(new Error('Passage inference failed'))
+
+    await expect(service.indexCard('card1')).rejects.toThrow('Passage inference failed')
+    expect(service.getStatus().docCount).toBe(1)
+    expect(await service.indexCard('card1')).toEqual({ indexed: true, changed: true })
+    expect(model.encodeText).toHaveBeenCalledTimes(1)
+    expect(model.encodeBatch.mock.calls).toEqual([
+      [['Opening paragraph', 'Search target']],
+      [['Opening paragraph']],
+      [['Opening paragraph']],
+      [['Search target']],
+    ])
+
+    writeFileSync(cardPath, JSON.stringify({ ...card, content: '' }))
+    expect(await service.indexCard('card1')).toEqual({ indexed: false, changed: true, reason: 'empty' })
+    expect(await service.searchByText('target')).toEqual([])
+
+    writeFileSync(cardPath, JSON.stringify(card))
+    await service.indexCard('card1')
+    rmSync(cardPath)
+    expect(await service.indexAll()).toMatchObject({ totalCards: 0, indexedCount: 0, removed: 1 })
+    expect(JSON.parse(readFileSync(join(vectorsPath, 'paragraphs.json'), 'utf-8')).docs).toEqual({})
+  })
+})
+
 describe('EmbeddingService native runtime boundary', () => {
-  it('requires the ONNX graph, external data, and tokenizer before reporting the model available', () => {
+  it('requires the ONNX graph and tokenizer before reporting the model available', () => {
     const modelDir = mkdtempSync(join(tmpdir(), 'abase-model-'))
     tempPaths.push(modelDir)
     const service = new EmbeddingService()
     ;(service as unknown as { modelDir: string }).modelDir = modelDir
 
-    writeFileSync(join(modelDir, 'model_q4f16.onnx'), 'model')
+    writeFileSync(join(modelDir, 'model.onnx'), 'model')
     expect(service.isModelAvailable()).toBe(false)
 
-    writeFileSync(join(modelDir, 'model_q4f16.onnx_data'), 'data')
-    writeFileSync(join(modelDir, 'tokenizer.json'), '{}')
+    writeFileSync(join(modelDir, 'vocab.txt'), '[PAD]\n[UNK]\n[CLS]\n[SEP]\n')
     expect(service.isModelAvailable()).toBe(true)
   })
 
@@ -140,7 +297,7 @@ describe('EmbeddingService native runtime boundary', () => {
       expect(saved).toMatchObject({
         indexVersion: CURRENT_INDEX_VERSION,
         modelVersion: CURRENT_MODEL_VERSION,
-        dimensions: 256,
+        dimensions: 512,
       })
       expect(saved.docs['title-only'].contentHash).toMatch(/^[a-f0-9]{64}$/)
     } finally {
@@ -214,11 +371,11 @@ describe('EmbeddingService native runtime boundary', () => {
   })
 
   it('大规模聚类保持在交互预算内且不丢卡片', async () => {
-    // 回归基线：640 张 256 维向量原先的字符串键 Map 实现在主进程跑 8.2s，
+    // 回归基线：640 张 512 维向量原先的字符串键 Map 实现在主进程跑 8.2s，
     // 删除/编辑卡片都会触发，期间所有 IPC 停摆（表现为卡死数秒）。
     // 判定标准：同规模下 < 3s，且每张卡恰好出现在 clusters 或 orphanCards 中一次。
     const CARD_COUNT = 640
-    const DIMENSIONS = 256
+    const DIMENSIONS = 512
     const workspacePath = mkdtempSync(join(tmpdir(), 'abase-embedding-'))
     tempPaths.push(workspacePath)
     const vectorsPath = join(workspacePath, '.vectors')

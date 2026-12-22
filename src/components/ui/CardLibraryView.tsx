@@ -1,29 +1,51 @@
 import { useLayoutEffect, useState, useMemo, useEffect, useRef, useCallback, memo } from 'react'
 import { createPortal } from 'react-dom'
 import { useFloating, useClick, useDismiss, useInteractions, autoUpdate, offset, flip, shift, FloatingPortal } from '@floating-ui/react'
-import { useLibraryGrid } from './cardLibraryGrid'
-import { orderedCards } from './cardLibraryIndex'
+import { squareRowTop, useLibraryGrid, useLibraryMasonry } from './cardLibraryGrid'
+import { libraryPage, libraryTile, libraryTitle, libraryMeta } from './libraryStyles'
+import { orderedCards, filterCardsByTags } from './cardLibraryIndex'
 import { useCardStore } from '../../stores/cardStore'
 import { useBoardStore } from '../../stores/boardStore'
 import { useCanvasPresenceStore } from '../../stores/canvasPresenceStore'
 import { useLibraryStore, type SortBy, type SearchMode } from '../../stores/libraryStore'
 import { useViewStore } from '../../stores/viewStore'
-import { useEmbeddingStore } from '../../stores/embeddingStore'
+import { useWorkspaceStore } from '../../stores/workspaceStore'
+import { useEmbeddingStore, type SearchResult } from '../../stores/embeddingStore'
+import { keywordHit, useContentIndex } from '../../stores/contentIndex'
+import { ImageOcrDialog } from './ImageOcrDialog'
 import { useTagStore } from '../../stores/tagStore'
-import { useFlomoSyncStore } from '../../sync/flomoSync'
+import { useAutoTagStore } from '../../stores/autoTagStore'
 import { EmptyState } from './SharedUI'
 import { CardEditDialog } from './CardEditDialog'
-import { CardLibraryRelevanceButton } from './CardLibraryRelevanceButton'
+import { useCardLibraryAutoTags } from './useCardLibraryAutoTags'
 import { buildCardPreviewSemantics } from './cardPreview/previewSemantics'
+import { NativeCardPreview } from '../editor/NativeCardPreview'
 import { emit } from '../../stores/eventBus'
-import { GalleryVerticalEnd, RefreshCw, Loader2, ChevronDown, X } from 'lucide-react'
+import { GalleryVerticalEnd, Loader2, ChevronDown, X, LayoutGrid, LayoutDashboard, FilePenLine, Globe, CirclePlay, Image, FileText, Paperclip, Menu, Check, Search, ScanSearch, History, CalendarDays, ArrowDownAZ, SquareCheck, Tags } from 'lucide-react'
+import type { GlobalCard } from '../../stores/cardStore'
+import { resolveMediaUrlForDisplay } from '../../media/resolveMediaUrl'
+import { LibraryCapture } from './LibraryCapture'
+import { LibraryReference, LibraryDetail } from './LibraryReferences'
+import { getAssetKind } from './libraryAssets'
+import { useLibrarySelection } from './useLibrarySelection'
+import { LibraryTags } from './LibraryTags'
+import './cardLibraryControls.css'
+
+const views = [
+  { id: 'grid', name: '网格视图', Icon: LayoutGrid },
+  { id: 'masonry', name: '瀑布流视图', Icon: LayoutDashboard },
+] as const
 
 interface CardLibraryViewProps {
   onOpenSettings?: () => void
   compact?: boolean
 }
 
-const TAG_PAGE = 24
+// 卡片库由整张卡响应点击和拖动，正文内的链接、复选框不单独接收焦点。
+function makePreviewInert(element: HTMLDivElement | null) {
+  if (element) element.inert = true
+}
+
 const menuPosition = {
   strategy: 'fixed' as const,
   placement: 'bottom-start' as const,
@@ -34,11 +56,11 @@ let hasStartedInitialCardReveal = false
 
 type OrdinarySortBy = Exclude<SortBy, 'related'>
 
-const SORT_OPTIONS: { value: OrdinarySortBy; label: string }[] = [
-  { value: 'updatedAt', label: '最近修改' },
-  { value: 'createdAt', label: '创建时间' },
-  { value: 'title', label: '标题' },
-]
+const SORT_OPTIONS = [
+  { value: 'updatedAt', label: '最近修改', Icon: History },
+  { value: 'createdAt', label: '创建时间', Icon: CalendarDays },
+  { value: 'title', label: '标题', Icon: ArrowDownAZ },
+] satisfies { value: OrdinarySortBy; label: string; Icon: typeof History }[]
 
 function extractImages(html: string): string[] {
   if (!/<img\b/i.test(html)) return []
@@ -71,20 +93,36 @@ function formatRelativeTime(timestamp?: number): string {
   return `${Math.floor(months / 12)}年前`
 }
 
-const IMAGE_ROTATIONS = [0, -6, 6]
-
 const CardItem = memo(function CardItem({
+  masonry,
+  compact,
   card,
   score,
+  match,
+  autoTags,
   isOnCanvas,
   onDragStart,
   onClick,
+  onMatchClick,
+  onIgnoreAutoTag,
+  selected, selecting, onSelect, onOpen, onRelated,
 }: {
-  card: { id: string; content: string; title?: string; previewHTML?: string; updatedAt?: number; createdAt: number }
+  masonry: boolean
+  compact: boolean
+  card: GlobalCard
+  selected: boolean
+  selecting: boolean
+  onSelect: (id: string, range: boolean) => void
+  onOpen: (id: string, focusId?: string) => void
+  onRelated: (id: string) => void
   score: number | undefined
+  match?: NonNullable<SearchResult['matches']>[number]
+  autoTags?: string[]
   isOnCanvas: boolean
   onDragStart: (e: React.DragEvent, cardId: string) => void
   onClick: (e: React.MouseEvent, cardId: string, isOnCanvas: boolean) => void
+  onMatchClick: (e: React.MouseEvent<HTMLButtonElement>, cardId: string, blockId: string) => void
+  onIgnoreAutoTag: (cardId: string, tag: string) => void
 }) {
   const previewHTML = card.previewHTML || useCardStore.getState().getPreviewHTML(card.id) || ''
   const [failedImages, setFailedImages] = useState<Set<number>>(new Set())
@@ -99,12 +137,21 @@ const CardItem = memo(function CardItem({
   const images = useMemo(() => extractImages(preview.bodyHTML), [preview.bodyHTML])
   const textHTML = useMemo(() => stripImages(preview.bodyHTML), [preview.bodyHTML])
   const relativeTime = formatRelativeTime(card.updatedAt ?? card.createdAt)
-  const visibleImages = images.slice(0, 3).filter((_, i) => !failedImages.has(i))
+  const visibleImages = images.slice(0, 3).map((src, index) => ({ src, index }))
+    .filter(({ index }) => !failedImages.has(index))
+  const kind = getAssetKind(card)
+  const Icon = kind ? { image: Image, file: Paperclip, pdf: FileText, video: CirclePlay, web: Globe }[kind] : FilePenLine
+  const path = useWorkspaceStore(s => s.currentWorkspace?.path)
+  const cover = card.coverImage || (kind === 'image' ? card.assetUrl : undefined)
+  const image = kind === 'image' && cover && !failedImages.has(-1)
+  const title = card.title || preview.title || card.sourceUrl
+  const onTag = useLibraryStore(s => s.toggleTagFilter)
+  const reveal = 'transition-opacity duration-200 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100'
 
   return (
     <div
       data-on-canvas={isOnCanvas ? 'true' : 'false'}
-      aria-disabled={isOnCanvas}
+      aria-disabled={isOnCanvas && !match}
       draggable={!isOnCanvas}
       title={isOnCanvas ? '已置入画布，点击定位' : undefined}
       onDragStart={(e) => {
@@ -158,85 +205,134 @@ const CardItem = memo(function CardItem({
         el.classList.add('card-item-returning')
         el.addEventListener('animationend', () => el.classList.remove('card-item-returning'), { once: true })
       }}
+      data-library-id={card.id}
+      tabIndex={0}
+      onKeyDown={event => {
+        if (event.target === event.currentTarget && event.key === 'Enter') {
+          event.stopPropagation()
+          event.currentTarget.click()
+        }
+      }}
       onClick={event => onClick(event, card.id, isOnCanvas)}
-      className={`group relative flex cursor-pointer flex-col overflow-hidden rounded-lg border border-line-default bg-surface-card p-2.5 transition-all duration-200 ${
+      className={`${libraryTile} flex flex-col overflow-hidden ${selected ? 'ring-2 ring-inset ring-accent-blue !border-accent-blue' : ''} ${image ? '!p-0' : compact ? '!p-2.5' : ''} ${
         isOnCanvas
           ? 'cursor-default opacity-[0.48] grayscale-[0.55] hover:border-line-default'
-          : 'hover:-translate-y-0.5 hover:border-line-hover active:translate-y-px active:cursor-grabbing'
+          : 'library-hover-card hover:border-line-hover active:cursor-grabbing'
       }`}
-      style={{ aspectRatio: '1/1' }}
+      style={masonry ? { minHeight: 96 } : { aspectRatio: '1/1' }}
     >
-      {/* Title row — truncate with ellipsis, time right */}
-      {(preview.title || relativeTime) && (
-        <div className="flex items-baseline justify-between gap-2 mb-0.5">
-          {preview.title && (
-            <span className="text-sm font-medium text-fg-primary leading-snug truncate">{preview.title}</span>
-          )}
-          {relativeTime && (
-            <span className="text-[10px] shrink-0 text-fg-tertiary">{relativeTime}</span>
-          )}
+      {image && (
+        <img src={resolveMediaUrlForDisplay(cover, path ?? null)} alt={title ?? ''}
+          className={masonry ? 'max-h-[440px] min-h-32 w-full object-cover' : 'absolute inset-0 size-full object-cover'}
+          onError={() => setFailedImages(prev => new Set(prev).add(-1))} />
+      )}
+      <div className={`flex shrink-0 items-center gap-1.5 text-[11px] ${image ? 'absolute inset-x-0 top-0 bg-gradient-to-b from-black/55 to-transparent p-3 pb-6 text-white ' + (selecting ? '' : reveal) : 'mb-2 ' + libraryMeta}`}>
+        <Icon size={14} className="shrink-0" />
+        <span className="truncate">{relativeTime}</span>
+        {score !== undefined && <span>{(score * 100).toFixed(0)}%</span>}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <button type="button" className={reveal} title="寻找相似卡片" aria-label="寻找相似卡片"
+            onClick={e => { e.stopPropagation(); onRelated(card.id) }}><ScanSearch size={15} /></button>
+          {selecting && !compact && <input type="checkbox" aria-label="选择卡片" className="size-4 cursor-pointer accent-current"
+            checked={selected} readOnly onClick={e => { e.stopPropagation(); onSelect(card.id, e.shiftKey) }} />}
         </div>
+      </div>
+      {!image && <>
+      {kind && cover && !failedImages.has(-1) && (
+        <img src={resolveMediaUrlForDisplay(cover, path ?? null)} alt="" loading="lazy"
+          className="mb-2 min-h-0 max-h-40 w-full rounded-md object-cover"
+          onError={() => setFailedImages(prev => new Set(prev).add(-1))} />
+      )}
+      {(kind ? title : preview.title) && (
+        <span className={`${libraryTitle} mb-1 shrink-0 break-words ${masonry ? 'line-clamp-2' : 'truncate'}`}>{kind ? title : preview.title}</span>
+      )}
+      {kind && (card.siteName || card.sourceUrl) && <span className={`${libraryMeta} truncate`}>{card.siteName || card.sourceUrl}</span>}
+      {match && (
+        <button
+          type="button"
+          title={match.blockId.startsWith('ocr:') ? '查看图片文字' : '定位正文'}
+          aria-label={`${match.blockId.startsWith('ocr:') ? '查看图片文字' : '定位正文'}：${match.text}`}
+          className="mb-2 flex shrink-0 items-baseline gap-1.5 rounded border-l-2 border-accent-blue/50 bg-surface-panel/60 px-1.5 py-1 text-left text-[11px] text-fg-secondary hover:text-fg-primary"
+          onClick={event => onMatchClick(event, card.id, match.blockId)}
+        >
+          <span className="shrink-0">{match.blockId.startsWith('ocr:') ? '图片文字' : '正文'}</span>
+          <span className="min-w-0 line-clamp-2 break-words">{match.text}</span>
+        </button>
       )}
 
-      {/* Text body — fade via mask, self-adaptive */}
       <div
-        className="min-h-0 flex-1 overflow-hidden card-library-preview text-xs leading-relaxed text-fg-secondary"
+        ref={makePreviewInert}
+        className={`card-body-text min-h-0 overflow-hidden break-words text-fg-primary ${masonry ? 'max-h-[200px]' : 'flex-1'}`}
         style={{
-          WebkitMaskImage: 'linear-gradient(to bottom, black 50%, transparent 100%)',
-          maskImage: 'linear-gradient(to bottom, black 50%, transparent 100%)',
+          fontSize: 'var(--content-font-size, 14px)',
+          lineHeight: 'var(--content-line-height, 1.6)',
+          ...(!masonry && {
+            WebkitMaskImage: 'linear-gradient(to bottom, black 50%, transparent 100%)',
+            maskImage: 'linear-gradient(to bottom, black 50%, transparent 100%)',
+          }),
         }}
-        dangerouslySetInnerHTML={{ __html: textHTML || '无内容' }}
-      />
+      >
+        {kind ? card.excerpt : textHTML ? <NativeCardPreview sanitizedHTML={textHTML} /> : !visibleImages.length && !preview.title && '无内容'}
+      </div>
 
       {/* Images — horizontal row, spread across width */}
-      {visibleImages.length > 0 && (
-        <div className="flex shrink-0 mt-2">
-          {visibleImages.map((src, i) => (
+      {!kind && visibleImages.length > 0 && (
+        <div className="mt-2 grid shrink-0 grid-flow-col auto-cols-fr gap-1">
+          {visibleImages.map(({ src, index }) => (
             <img
-              key={i}
+              key={index}
               src={src}
               alt=""
               width={200}
               height={200}
               loading="lazy"
-              className="rounded-sm"
-              onLoad={() => {}}
-              onError={() => setFailedImages(prev => new Set(prev).add(i))}
-	              style={{
-	                width: 0,
-	                flex: '1 1 0%',
-	                aspectRatio: '1/1',
-	                objectFit: 'cover',
-	                transform: `rotate(${IMAGE_ROTATIONS[i % 3]}deg)`,
-	                marginLeft: i === 0 ? 0 : -5,
-	                zIndex: 3 - i,
-	                backfaceVisibility: 'hidden',
-	              }}
+              className="h-auto w-full rounded-md object-cover"
+              onError={() => setFailedImages(prev => new Set(prev).add(index))}
+              style={{
+                maxHeight: masonry ? 170 : compact ? 52 : 88,
+                aspectRatio: visibleImages.length === 1 ? '16/10' : '1/1',
+              }}
             />
           ))}
         </div>
       )}
 
-      {/* Score badge */}
-      {score !== undefined && (
-        <div className="absolute top-2 right-2">
-          <span className="px-1.5 py-0.5 rounded-md text-[10px] bg-surface-panel">
-            {(score * 100).toFixed(0)}%
-          </span>
+      {card.referenceId && <LibraryReference card={card} onOpen={onOpen} />}
+      </>}
+      {Boolean(card.tags?.length || autoTags?.length) && <div className={`flex shrink-0 items-center gap-1 text-[11px] ${image ? 'absolute inset-x-0 bottom-0 p-2 text-white' : 'mt-2 text-fg-tertiary'}`}>
+        <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
+          {card.tags?.map(tag => (
+            <button type="button" key={tag} className={`max-w-32 shrink-0 truncate rounded px-1.5 py-0.5 ${image ? 'bg-black/35' : 'bg-surface-panel text-fg-secondary'}`}
+              onClick={e => { e.stopPropagation(); onTag(tag) }}>#{tag}</button>
+          ))}
+          {autoTags?.map(tag => (
+            <button
+              key={tag}
+              type="button"
+              className={`flex max-w-28 shrink-0 items-center gap-1 rounded border border-dashed border-line-default px-1 ${image ? 'bg-black/40' : 'hover:text-fg-primary'}`}
+              title={`忽略自动标签 #${tag}`}
+              aria-label={`忽略自动标签 #${tag}`}
+              onClick={event => {
+                event.stopPropagation()
+                onIgnoreAutoTag(card.id, tag)
+              }}
+            >
+              <span className="truncate">#{tag}</span>
+              <X className="shrink-0" size={9} aria-hidden="true" />
+            </button>
+          ))}
         </div>
-      )}
+      </div>}
     </div>
   )
 })
 
 export function CardLibraryView({ onOpenSettings, compact = false }: CardLibraryViewProps) {
   const cards = useCardStore(s => s.cards)
+  const workspacePath = useWorkspaceStore(s => s.currentWorkspace?.path)
   const activeBoardId = useBoardStore(s => s.activeBoardId)
   const presenceBoardId = useCanvasPresenceStore(s => s.boardId)
   const canvasCardIds = useCanvasPresenceStore(s => s.cardIds)
-  const syncing = useFlomoSyncStore(s => s.syncing)
-  const accessToken = useFlomoSyncStore(s => s.accessToken)
-  const sync = useFlomoSyncStore(s => s.sync)
 
   const sortBy = useLibraryStore(s => s.sortBy)
   const setSortBy = useLibraryStore(s => s.setSortBy)
@@ -247,36 +343,87 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
   const activeRelatedCardId = relatedSourceCardId ?? editingCardId
   const searchMode = useLibraryStore(s => s.searchMode)
   const setSearchMode = useLibraryStore(s => s.setSearchMode)
-  const tagFilter = useLibraryStore(s => s.tagFilter)
+  const tagFilters = useLibraryStore(s => s.tagFilters)
   const setTagFilter = useLibraryStore(s => s.setTagFilter)
 
   const tagStoreTags = useTagStore(s => s.tags)
   const getTagsSortedByUsage = useTagStore(s => s.getTagsSortedByUsage)
+  const showAutoTags = useAutoTagStore(s => s.showAutoTags)
+  const setShowAutoTags = useAutoTagStore(s => s.setShowAutoTags)
+  const ignoredAutoTags = useAutoTagStore(s => workspacePath ? s.ignoredByWorkspace[workspacePath] : undefined)
+  const handleIgnoreAutoTag = useCallback((cardId: string, tag: string) => {
+    if (workspacePath) useAutoTagStore.getState().ignoreAutoTag(workspacePath, cardId, tag)
+  }, [workspacePath])
 
   const {
     indexed,
-    indexing,
-    progress,
-    total,
-    indexError,
-    searching,
-    searchScores,
+    vectorRevision,
+    searchScores: relatedScores,
     searchRelated,
     searchByText,
     clearResults,
   } = useEmbeddingStore()
 
   const [searchQuery, setSearchQuery] = useState('')
+  const [imageHit, setImageHit] = useState<{ media: string; path?: string; query: string } | null>(null)
+  const { revision, pending: ocrPending, failed: ocrFailed } = useContentIndex()
+  const [textSearch, setTextSearch] = useState<{
+    query: string
+    mode: SearchMode
+    workspacePath: string | undefined
+    results: SearchResult[] | null
+  } | null>(null)
   const [editingResultId, setEditingResultId] = useState<string | null>(null)
+  const [resultLocation, setResultLocation] = useState<{ blockId: string; search: typeof textSearch } | null>(null)
   const [sourceRect, setSourceRect] = useState<DOMRect | null>(null)
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
   const [sortMenuOpen, setSortMenuOpen] = useState(false)
-  const [tagMenuOpen, setTagMenuOpen] = useState(false)
-  const [tagLimit, setTagLimit] = useState(8)
-  const [menuLimit, setMenuLimit] = useState(TAG_PAGE)
-  const [tagQuery, setTagQuery] = useState('')
+  const [expanded, setExpanded] = useState(false)
+  const [headerHost, setHeaderHost] = useState<HTMLDivElement | null>(null)
+  const [kind, setKind] = useState<'笔记' | '素材' | null>('笔记')
+  const [details, setDetails] = useState<{id: string; focusId?: string}[]>([])
+  const detail = details[details.length - 1]
+  const noteId = detail && cards[detail.id] && !getAssetKind(cards[detail.id]) ? detail.id : null
+  const editorId = editingResultId ?? noteId
+  const [batch, setBatch] = useState<Set<string> | null>(null)
+  const [manualOrder, setManualOrder] = useState(false)
+  const savedBrowse = useRef<{
+    kind: typeof kind; tagFilters: typeof tagFilters; searchQuery: string; sortBy: SortBy
+    relatedSourceCardId: string | null; searchMode: SearchMode; top: number; manualOrder: boolean
+    textSearch: typeof textSearch; previousQuery: string; sortBeforeRelated: OrdinarySortBy
+  } | null>(null)
+  const restoreTop = useRef<number | null>(null)
+  const previousQuery = useRef('')
+  const openDetail = useCallback((id: string, focusId?: string) => {
+    setDetails(stack => {
+      const index = stack.findIndex(entry => entry.id === id)
+      return [...(index < 0 ? stack : stack.slice(0, index)), { id, focusId }]
+    })
+  }, [])
+  const viewCard = useCallback((id: string) => {
+    const card = useCardStore.getState().cards[id]
+    if (!card || card.deletedAt) return
+    setResultLocation(null)
+    openDetail(id)
+  }, [openDetail])
   const [isInitialReveal, setIsInitialReveal] = useState(() => !hasStartedInitialCardReveal)
   const [compactHeader, setCompactHeader] = useState(false)
+  const [sidebarSearchOpen, setSidebarSearchOpen] = useState(false)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  useLayoutEffect(() => {
+    if (sidebarSearchOpen) searchInputRef.current?.focus()
+  }, [sidebarSearchOpen])
+  const identityRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const identity = identityRef.current
+    const heading = identity?.parentElement
+    if (!compact || !identity || !heading) return
+    const measure = () => heading.style.setProperty('--library-identity-width', `${identity.offsetWidth}px`)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(identity)
+    return () => observer.disconnect()
+  }, [compact])
   const scrollRootRef = useRef<HTMLDivElement>(null)
   const scrollFrameRef = useRef<number | null>(null)
   const lastRelatedId = useRef<string | null>(null)
@@ -285,13 +432,6 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
     hybrid: '混合',
     keyword: '关键词',
     semantic: '语义',
-  }
-
-  const sortLabels: Record<SortBy, string> = {
-    updatedAt: '最近修改',
-    createdAt: '创建时间',
-    title: '标题',
-    related: '相关性',
   }
 
   const modeFloating = useFloating({
@@ -307,19 +447,61 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
     open: sortMenuOpen,
     onOpenChange: setSortMenuOpen,
     ...menuPosition,
+    placement: 'bottom-end',
   })
   const sortClick = useClick(sortFloating.context)
   const sortDismiss = useDismiss(sortFloating.context)
   const sortInteractions = useInteractions([sortClick, sortDismiss])
 
-  const tagFloating = useFloating({
-    open: tagMenuOpen,
-    onOpenChange: setTagMenuOpen,
-    ...menuPosition,
-  })
-  const tagClick = useClick(tagFloating.context)
-  const tagDismiss = useDismiss(tagFloating.context)
-  const tagInteractions = useInteractions([tagClick, tagDismiss])
+  const showRelated = useCallback((id?: string) => {
+    if (useLibraryStore.getState().sortBy !== 'related') previousQuery.current = searchQuery
+    setSearchQuery('')
+    activateRelatedSort(id)
+  }, [activateRelatedSort, searchQuery])
+  function leaveRelated() {
+    exitRelatedSort()
+    setSearchQuery(previousQuery.current)
+    previousQuery.current = ''
+  }
+  function clearFilters() {
+    exitRelatedSort()
+    previousQuery.current = ''
+    setSearchQuery('')
+    setTagFilter(null)
+    setManualOrder(false)
+  }
+  function showBatch(ids: string[]) {
+    savedBrowse.current ??= {
+      kind, tagFilters, searchQuery, sortBy, relatedSourceCardId, searchMode, manualOrder, textSearch,
+      top: scrollRootRef.current?.scrollTop ?? 0, previousQuery: previousQuery.current,
+      sortBeforeRelated: useLibraryStore.getState().sortBeforeRelated,
+    }
+    clearFilters()
+    setKind(null)
+    setBatch(new Set(ids))
+  }
+  function returnFromBatch() {
+    const state = savedBrowse.current
+    if (!state) return
+    const { sortBy, sortBeforeRelated, relatedSourceCardId, tagFilters, searchMode } = state
+    useLibraryStore.setState({ sortBy, sortBeforeRelated, relatedSourceCardId, tagFilters, searchMode })
+    previousQuery.current = state.previousQuery
+    setKind(state.kind)
+    setSearchQuery(state.searchQuery)
+    setManualOrder(state.manualOrder)
+    setTextSearch(state.textSearch)
+    restoreTop.current = state.top
+    savedBrowse.current = null
+    setBatch(null)
+  }
+  useEffect(() => {
+    savedBrowse.current = null
+    setBatch(null)
+    setDetails([])
+    setEditingResultId(null)
+    setKind('笔记')
+    setSearchQuery('')
+  }, [workspacePath])
 
   const relatedSource = sortBy === 'related' && activeRelatedCardId ? cards[activeRelatedCardId] : null
   useEffect(() => {
@@ -340,7 +522,8 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
       }
       if (lastRelatedId.current === activeRelatedCardId) return
       lastRelatedId.current = activeRelatedCardId
-      searchRelated(activeRelatedCardId)
+      // 类型、标签和导入范围在库内求交集，不能先截断到全库前 20 条。
+      searchRelated(activeRelatedCardId, Object.keys(useCardStore.getState().cards).length)
     } else {
       lastRelatedId.current = null
       clearResults()
@@ -348,10 +531,8 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
   }, [sortBy, activeRelatedCardId, relatedSource, indexed, searchRelated, clearResults, exitRelatedSort])
 
   useEffect(() => {
-    if (searchMode === 'keyword') {
-      clearResults()
-    }
-  }, [searchMode, clearResults])
+    setTextSearch(current => indexed && current?.mode === searchMode && current.workspacePath === workspacePath && current.query === searchQuery.trim() ? current : null)
+  }, [searchQuery, searchMode, indexed, workspacePath])
 
   useEffect(() => {
     if (!isInitialReveal) return
@@ -364,30 +545,107 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
     if (scrollFrameRef.current !== null) cancelAnimationFrame(scrollFrameRef.current)
   }, [])
 
-  const visibleCards = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase()
-    const byScore = sortBy === 'related' || (query.length > 0 && searchMode !== 'keyword')
-    let filtered = orderedCards(cards, byScore ? 'related' : sortBy)
-    if (tagFilter) filtered = filtered.filter(card => card.tags?.includes(tagFilter))
-    if (query) {
-      filtered = filtered.filter(card =>
-        card.title?.toLowerCase().includes(query) ||
-        card.content?.toLowerCase().includes(query) ||
-        card.tags?.some(tag => tag.toLowerCase().includes(query)))
+  const query = searchQuery.trim()
+  const usesTextSearch = query.length > 0 && searchMode !== 'keyword'
+  const currentTextSearch = indexed && usesTextSearch && textSearch?.query === query &&
+    textSearch.mode === searchMode && textSearch.workspacePath === workspacePath
+    ? textSearch : null
+  const textResults = useMemo(() => new Map(currentTextSearch?.results?.map(result => [result.cardId, result])), [currentTextSearch])
+  const keywordMatches = useMemo(() => {
+    void revision
+    const hits = new Map<string, { blockId: string; text: string; score: number }>()
+    if (!query || searchMode === 'semantic') return hits
+    const keyword = query.toLowerCase()
+    for (const card of Object.values(cards)) {
+      if (card.deletedAt) continue
+      const hit = keywordHit(card, keyword, workspacePath)
+      const source = card.referenceId ? cards[card.referenceId]?.title || card.referenceTitle : undefined
+      if (!hit && !card.title?.toLowerCase().includes(keyword) &&
+          !source?.toLowerCase().includes(keyword) && !card.sourceUrl?.toLowerCase().includes(keyword) &&
+          !card.tags?.some(tag => tag.toLowerCase().includes(keyword))) continue
+      const start = Math.max(0, (hit?.text.toLowerCase().indexOf(keyword) ?? 0) - 18)
+      hits.set(card.id, { blockId: hit?.blockId ?? '', text: hit?.text.slice(start, start + 120) ?? '', score: 1 })
     }
-    if (!byScore) return filtered
-    const scored = filtered.filter(card => searchScores[card.id] !== undefined)
-    if (!scored.length && sortBy !== 'related') return filtered
-    return scored.sort((a, b) => searchScores[b.id] - searchScores[a.id])
-  }, [cards, searchQuery, sortBy, searchScores, searchMode, tagFilter])
+    return hits
+  }, [cards, query, searchMode, workspacePath, revision])
+  const visibleCards = useMemo(() => {
+    const keyword = query.toLowerCase()
+    const byScore = (usesTextSearch && !manualOrder) || sortBy === 'related'
+    let filtered = orderedCards(cards, byScore ? 'related' : sortBy)
+    if (batch) filtered = filtered.filter(card => batch.has(card.id))
+    if (kind) filtered = filtered.filter(card => !!getAssetKind(card) === (kind === '素材'))
+    filtered = filterCardsByTags(filtered, tagFilters)
+    if (keyword) {
+      filtered = filtered.filter(card => textResults.has(card.id) || keywordMatches.has(card.id))
+    }
+    if (usesTextSearch && !manualOrder) {
+      return filtered.sort((a, b) => Number(keywordMatches.has(b.id)) - Number(keywordMatches.has(a.id)) ||
+        (textResults.get(b.id)?.score ?? -1) - (textResults.get(a.id)?.score ?? -1))
+    }
+    if (sortBy !== 'related') return filtered
+    return filtered.filter(card => card.id !== activeRelatedCardId && relatedScores[card.id] !== undefined)
+      .sort((a, b) => relatedScores[b.id] - relatedScores[a.id])
+  }, [cards, query, sortBy, relatedScores, keywordMatches, tagFilters, textResults, usesTextSearch, kind, batch, manualOrder, activeRelatedCardId])
+  const selection = useLibrarySelection(visibleCards, workspacePath, !!detail || !!editingResultId)
 
-  const { grid, from, to, style: gridStyle, measure } = useLibraryGrid(scrollRootRef, visibleCards.length, compact)
+  const viewKey = compact ? 'cardLibrary.panelView' : 'cardLibrary.view'
+  const [masonry, setMasonry] = useState(() => {
+    try { return localStorage.getItem(viewKey) === 'masonry' } catch { return false }
+  })
+  const square = useLibraryGrid(scrollRootRef, visibleCards.length, compact, !masonry)
+  const waterfall = useLibraryMasonry(scrollRootRef, visibleCards, compact, masonry)
+  const { grid, style: gridStyle, measure } = masonry ? waterfall : square
+  const layoutAnchor = useRef<{ index: number; offset: number } | null>(null)
+  function changeLayout(id: 'grid' | 'masonry') {
+    if (masonry === (id === 'masonry')) return
+    const root = scrollRootRef.current
+    if (root && root.scrollTop > 0) {
+      const top = root.getBoundingClientRect().top
+      const first = Array.from(root.querySelectorAll<HTMLElement>('[data-library-id]'))
+        .find(node => node.getBoundingClientRect().bottom > top)
+      const index = visibleCards.findIndex(card => card.id === first?.dataset.libraryId)
+      if (first && index >= 0) layoutAnchor.current = { index, offset: first.getBoundingClientRect().top - top }
+    }
+    setMasonry(id === 'masonry')
+    try { localStorage.setItem(viewKey, id) } catch { /* 本次仍可切换 */ }
+  }
+  useLayoutEffect(() => {
+    const anchor = layoutAnchor.current
+    const root = scrollRootRef.current
+    const element = grid.current
+    if (!anchor || !root || !element) return
+    const top = masonry ? waterfall.positions[anchor.index]?.top : squareRowTop(compact, element.clientWidth, anchor.index)
+    if (top == null) return
+    root.scrollTop += element.getBoundingClientRect().top - root.getBoundingClientRect().top + top - anchor.offset
+    measure()
+    const frame = requestAnimationFrame(() => { layoutAnchor.current = null })
+    return () => cancelAnimationFrame(frame)
+  }, [compact, grid, masonry, measure, waterfall.positions])
+  const items = masonry ? waterfall.items : visibleCards.slice(square.from, square.to).map((_, offset) => ({
+    index: square.from + offset, style: undefined, ref: undefined,
+  }))
+  const autoTagsByCardId = useCardLibraryAutoTags(
+    workspacePath, cards, items.map(({ index }) => visibleCards[index].id),
+    vectorRevision, indexed && showAutoTags,
+  )
+  const displayedAutoTags = useMemo(() => {
+    if (!ignoredAutoTags) return autoTagsByCardId
+    return Object.fromEntries(Object.entries(autoTagsByCardId).map(([cardId, tags]) => [
+      cardId, tags.filter(tag => !ignoredAutoTags[cardId]?.includes(tag)),
+    ]))
+  }, [autoTagsByCardId, ignoredAutoTags])
 
   const relatedKey = sortBy === 'related' ? activeRelatedCardId : null
   useLayoutEffect(() => {
-    if (scrollRootRef.current) scrollRootRef.current.scrollTop = 0
-    setCompactHeader(false)
-  }, [tagFilter, searchQuery, searchMode, sortBy, relatedKey])
+    const top = restoreTop.current ?? 0
+    restoreTop.current = null
+    if (scrollRootRef.current) scrollRootRef.current.scrollTop = top
+    setCompactHeader(top > 40)
+  }, [tagFilters, searchQuery, searchMode, sortBy, relatedKey, kind, batch])
+
+  useLayoutEffect(() => {
+    measure()
+  }, [measure, tagFilters, searchQuery, searchMode, sortBy, relatedKey, expanded])
 
   const handleLibraryScroll = useCallback(() => {
     if (scrollFrameRef.current !== null) return
@@ -396,40 +654,32 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
       const root = scrollRootRef.current
       if (!root) return
       const top = root.scrollTop
-      setCompactHeader(current => top > (current ? 8 : 40))
+      if (window.getSelection()?.isCollapsed && !document.documentElement.dataset.cardLibraryDragging) {
+        setCompactHeader(current => top > (current ? 8 : 40))
+      }
       measure()
     })
   }, [measure])
 
-  const handleSearchSubmit = useCallback(() => {
-    const trimmed = searchQuery.trim()
-    if (!trimmed) {
-      clearResults()
-      return
-    }
-    if (searchMode === 'semantic' || searchMode === 'hybrid') {
-      if (!indexed) return
-      searchByText(trimmed)
-    }
-  }, [searchQuery, searchMode, indexed, searchByText, clearResults])
+  const handleSearchSubmit = useCallback(async () => {
+    if (!usesTextSearch || !indexed) return
+    const pending = { query, mode: searchMode, workspacePath, results: null }
+    setTextSearch(pending)
+    const results = await searchByText(query, Object.keys(useCardStore.getState().cards).length, workspacePath)
+    setTextSearch(current => current === pending ? { ...pending, results } : current)
+  }, [query, searchMode, usesTextSearch, indexed, searchByText, workspacePath])
+
+  useEffect(() => {
+    if (!indexed || !query || searchMode !== 'hybrid' || editorId) return
+    const timer = setTimeout(handleSearchSubmit, 350)
+    return () => clearTimeout(timer)
+  }, [indexed, query, searchMode, vectorRevision, handleSearchSubmit, editorId])
 
   const tagCloud = useMemo(() => {
     void tagStoreTags
     return getTagsSortedByUsage().filter(t => t.count > 0)
   }, [getTagsSortedByUsage, tagStoreTags, cards])
-  useLayoutEffect(measure, [measure, tagLimit, tagCloud, tagFilter, searchQuery, searchMode, sortBy, relatedKey])
-  const menuTags = useMemo(() => {
-    const query = tagQuery.trim().toLowerCase()
-    return query ? tagCloud.filter(tag => tag.name.toLowerCase().includes(query)) : tagCloud
-  }, [tagCloud, tagQuery])
-
-  useEffect(() => {
-    if (!tagMenuOpen) {
-      setTagQuery('')
-      setMenuLimit(TAG_PAGE)
-    }
-  }, [tagMenuOpen])
-
+  useLayoutEffect(measure, [measure, expanded, tagCloud, tagFilters, searchQuery, searchMode, sortBy, relatedKey])
   const handleDragStart = useCallback((e: React.DragEvent, cardId: string) => {
     const isAltPressed = e.altKey
     const dragData = { type: 'card', cardId, isNewInstance: isAltPressed }
@@ -437,36 +687,30 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
     e.dataTransfer.effectAllowed = 'copy'
   }, [])
 
-  const handleSyncClick = () => {
-    if (!accessToken) {
-      onOpenSettings?.()
-      return
-    }
-    sync()
-  }
-
   const handleClick = useCallback((e: React.MouseEvent, cardId: string, isOnCanvas: boolean) => {
     if (isOnCanvas) {
       emit('focus-card', { cardId })
       return
     }
     setSourceRect(e.currentTarget.getBoundingClientRect())
+    viewCard(cardId)
+  }, [viewCard])
+
+  const handleMatchClick = useCallback((e: React.MouseEvent<HTMLButtonElement>, cardId: string, blockId: string) => {
+    e.stopPropagation()
+    if (blockId.startsWith('ocr:')) {
+      setImageHit({ media: blockId.slice(4), path: workspacePath, query })
+      return
+    }
+    setSourceRect(e.currentTarget.getBoundingClientRect())
     setEditingResultId(cardId)
-  }, [])
+    setResultLocation({ blockId, search: currentTextSearch })
+  }, [currentTextSearch, workspacePath, query])
 
   const hasCurrentCanvasPresence = activeBoardId !== null && presenceBoardId === activeBoardId
-
   return (
-    <div className="h-full w-full overflow-hidden">
+    <div className={`library-surface relative h-full w-full overflow-hidden ${compact ? '' : 'bg-surface-panel/50'}`}>
       <style>{`
-        .card-library-preview h1,
-        .card-library-preview h2,
-        .card-library-preview h3 {
-          font-size: 1em !important;
-          font-weight: 600 !important;
-          margin: 0 !important;
-          line-height: 1.4 !important;
-        }
         .card-item-floating {
           opacity: 0.5;
           border-style: dashed !important;
@@ -490,36 +734,52 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
         @media (prefers-reduced-motion: reduce) {
           .card-item-returning { animation: none; transform: none; }
         }
+        .library-surface { container-type: inline-size; }
       `}</style>
-      <div className={`mx-auto flex h-full max-w-3xl flex-col ${compact ? 'px-3' : 'px-6'}`}>
-        <div
-          data-testid="card-library-header"
-          data-compact={compactHeader ? 'true' : 'false'}
-          className={`relative z-10 shrink-0 transition-[height] duration-200 ease-out motion-reduce:transition-none ${
-            compactHeader ? 'h-[52px]' : 'h-[92px]'
-          }`}
-        >
-          <h1 className={`${compact ? 'text-lg' : 'text-xl'} absolute left-0 top-3 whitespace-nowrap font-semibold text-fg-primary`}>卡片库</h1>
-          {/* Search bar with mode switch */}
+      <div className={`flex h-full flex-col ${compact ? 'px-3' : libraryPage + ' pt-1'}`}>
+        <div data-testid="card-library-header" data-compact={compactHeader} data-sidebar={compact} data-search-open={sidebarSearchOpen}
+          className="library-heading relative flex shrink-0 flex-wrap items-center gap-2 py-2">
+          <div ref={identityRef} className="library-identity flex shrink-0 items-center gap-2 whitespace-nowrap">
+            <h1 className="text-lg font-semibold text-fg-primary">卡片库</h1>
+            <div className="library-heading-meta flex items-center gap-2">
+              <div className="segmented library-kinds" data-kind={kind ?? undefined} role="group" aria-label="卡片类型">
+                {(['笔记', '素材'] as const).map(value => (
+                  <button key={value} type="button" aria-pressed={kind === value}
+                    className={`segmented-item flex-1 whitespace-nowrap ${kind === value ? 'segmented-item-active' : ''}`}
+                    onClick={() => setKind(value)}>{value}</button>
+                ))}
+              </div>
+              {!compact && <span data-testid="card-library-count" className="text-xs tabular-nums text-fg-tertiary">{visibleCards.length} 张</span>}
+            </div>
+          </div>
           <div
             data-testid="card-library-search"
-            className={`absolute right-0 flex min-w-0 items-center gap-0 rounded-lg border border-line-default bg-surface-card px-2 transition-[left,top] duration-200 ease-out motion-reduce:transition-none ${
-              compactHeader ? 'left-[72px] top-2' : 'left-0 top-12'
-            }`}
+            className="library-query flex min-w-0 flex-1 items-center rounded-lg border border-line-default bg-surface-card px-2"
+            onBlur={event => {
+              if (!sidebarSearchOpen) return
+              const next = event.relatedTarget
+              if (event.currentTarget.contains(next) || modeFloating.refs.floating.current?.contains(next)) return
+              setSidebarSearchOpen(false)
+            }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && searchMode !== 'keyword') {
+              if (!e.nativeEvent.isComposing && e.key === 'Enter' && searchMode !== 'keyword') {
                 handleSearchSubmit()
               }
             }}
           >
-            <div className="relative shrink-0">
+            {compact && <button type="button" className="library-search-trigger items-center justify-center rounded-lg text-fg-secondary hover:text-fg-primary"
+              aria-label="展开搜索" onClick={() => setSidebarSearchOpen(true)}>
+              <Search size={16} aria-hidden="true" />
+            </button>}
+            <div className="library-search-mode relative shrink-0">
             <button
               ref={modeFloating.refs.setReference}
               {...modeInteractions.getReferenceProps()}
               className="flex items-center gap-0.5 px-1.5 py-1 rounded text-[11px] font-medium text-fg-secondary hover:bg-surface-panel"
               title="切换搜索模式"
+              aria-label={`切换搜索模式 · ${searchModeLabels[searchMode]}`}
             >
-              {searchModeLabels[searchMode]}
+              <span className="library-search-mode-label">{searchModeLabels[searchMode]}</span>
               <ChevronDown size={10} className="text-fg-secondary" />
             </button>
             {modeMenuOpen && (
@@ -527,7 +787,7 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
                 <div
                   ref={modeFloating.refs.setFloating}
                   {...modeInteractions.getFloatingProps()}
-                  className="floating-menu z-[1000]"
+                  className="floating-menu library-popover z-[1000]"
                   style={modeFloating.floatingStyles}
                 >
                   {(Object.keys(searchModeLabels) as SearchMode[]).map((mode) => (
@@ -537,6 +797,7 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
                       onClick={() => {
                         setSearchMode(mode)
                         setModeMenuOpen(false)
+                        if (sidebarSearchOpen) searchInputRef.current?.focus()
                       }}
                       className={`floating-menu-item ${searchMode === mode ? 'floating-menu-item-active' : ''}`}
                     >
@@ -547,241 +808,134 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
               </FloatingPortal>
             )}
             </div>
-	          <div className="w-px h-4 mx-2 bg-line-default shrink-0" />
+	          <div className="library-search-divider w-px h-4 mx-2 bg-line-default shrink-0" />
             <input
+              ref={searchInputRef}
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                if (e.target.value.trim() !== query) setTextSearch(null)
+                if (sortBy === 'related') exitRelatedSort()
+                setManualOrder(false)
+                setSearchQuery(e.target.value)
+              }}
               placeholder={searchMode === 'semantic' ? '输入语义搜索内容，按回车触发...' : '搜索卡片...'}
               className="min-w-0 flex-1 bg-transparent py-2 text-sm text-fg-primary outline-none"
             />
           </div>
-
+          {!compact && <div ref={setHeaderHost} className="library-actions ml-auto flex items-center gap-1.5 whitespace-nowrap" />}
         </div>
-
+        {!compact && <LibraryCapture folded={compactHeader} headerHost={headerHost} onOpenSettings={onOpenSettings}
+          listRef={scrollRootRef} onView={viewCard} onBatch={showBatch} />}
+        <div role="toolbar" aria-label="卡片库控制" className="my-3 flex shrink-0 items-start gap-2 whitespace-nowrap text-xs text-fg-secondary">
+          <div data-testid="card-library-control-track" className="library-controls flex min-w-0 flex-1 items-start gap-2">
+            <LibraryTags tags={tagCloud} selected={tagFilters} expanded={expanded} onExpand={setExpanded} />
+            <div role="group" aria-label="卡片排列方式" className="library-layout flex shrink-0 gap-0.5 rounded-lg border border-line-default bg-surface-card p-0.5">
+              {views.map(({ id, name, Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  title={name}
+                  aria-label={name}
+                  aria-pressed={masonry === (id === 'masonry')}
+                  className="flex size-7 items-center justify-center rounded-md text-fg-secondary hover:text-fg-primary aria-pressed:bg-surface-card-active aria-pressed:text-fg-primary"
+                  onClick={() => changeLayout(id)}
+                >
+                  <Icon size={16} aria-hidden />
+                </button>
+              ))}
+            </div>
+            <div className="relative shrink-0">
+              <button ref={sortFloating.refs.setReference} {...sortInteractions.getReferenceProps()}
+                aria-expanded={sortMenuOpen} aria-label="筛选与排序" title="筛选与排序"
+                className="library-menu-trigger flex size-8 items-center justify-center rounded-lg">
+                <Menu size={18} />
+              </button>
+              {sortMenuOpen && (
+                <FloatingPortal>
+                  <div ref={sortFloating.refs.setFloating} {...sortInteractions.getFloatingProps()}
+                    className="library-popover library-options z-[1000] w-44 overflow-y-auto rounded-xl p-1.5"
+                    style={sortFloating.floatingStyles}>
+                    {SORT_OPTIONS.map(({value, label, Icon}) => (
+                      <button key={value} aria-pressed={sortBy === value} onClick={() => {
+                        if (sortBy === 'related') leaveRelated()
+                        setManualOrder(true)
+                        setSortBy(value)
+                        setSortMenuOpen(false)
+                      }}>
+                        <Icon size={15} aria-hidden="true" />
+                        {label}{sortBy === value && <Check size={14} aria-hidden="true" />}
+                      </button>
+                    ))}
+                    <hr className="my-1 border-line-default" />
+                    {!compact && <button aria-pressed={!!selection.selected} onClick={() => {
+                      selection.switchMode()
+                      setSortMenuOpen(false)
+                    }}>
+                      <SquareCheck size={15} aria-hidden="true" />
+                      {selection.selected ? '退出多选' : '多选'}{selection.selected && <Check size={14} aria-hidden="true" />}
+                    </button>}
+                    {!compact && <hr className="my-1 border-line-default" />}
+                    <button aria-pressed={showAutoTags} onClick={() => setShowAutoTags(!showAutoTags)}>
+                      <Tags size={15} aria-hidden="true" />
+                      显示自动标签{showAutoTags && <Check size={14} aria-hidden="true" />}
+                    </button>
+                  </div>
+                </FloatingPortal>
+              )}
+            </div>
+          </div>
+        </div>
+        {(batch || relatedSource || tagFilters.length > 0 || query) && (
+          <div className="mb-2 flex shrink-0 items-center gap-3 text-xs text-fg-secondary">
+            {batch && <><span>本次导入 · {batch.size} 张</span><button onClick={returnFromBatch}>返回原列表</button></>}
+            {relatedSource && <button className="truncate" onClick={leaveRelated}>与「{relatedSource.title || '当前卡片'}」相关 ×</button>}
+            {(relatedSource || tagFilters.length > 0 || query) && <button className="shrink-0" onClick={clearFilters}>清除全部条件</button>}
+          </div>
+        )}
         <div
-          ref={scrollRootRef}
+          ref={scrollRootRef} tabIndex={0}
           data-testid="card-library-scroll-root"
-          className={`min-h-0 flex-1 overflow-y-auto ${compact ? 'pb-3' : 'pb-6'}`}
+          className={`min-h-0 flex-1 overflow-y-auto ${selection.selected ? 'pb-24' : compact ? 'pb-3' : 'pb-6'}`}
           onScroll={handleLibraryScroll}
         >
 
-        {tagCloud.length > 0 && !compact && (
-          <div className="mb-3">
-            <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto" aria-label="常用标签">
-              {tagCloud.slice(0, tagLimit).map((t) => {
-                const active = tagFilter === t.name
-                return (
-                  <button
-                    key={t.name}
-                    aria-pressed={active}
-                    onClick={() => setTagFilter(active ? null : t.name)}
-                    className={`max-w-full truncate px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors ${
-                      active
-                        ? 'bg-brand text-fg-inverse border-transparent'
-                        : 'bg-surface-card text-fg-secondary border-line-default hover:bg-surface-card-hover hover:text-fg-primary'
-                    }`}
-                    title={`${t.count} 张卡片${t.flomoSynced ? ' · flomo' : ''}`}
-                  >
-                    #{t.name}
-                    <span className={`ml-1 ${active ? 'text-white/70' : 'text-fg-tertiary'}`}>
-                      {t.count}
-                    </span>
-                    {t.flomoSynced && (
-                      <span className={`ml-1 text-[9px] ${active ? 'text-white/70' : 'text-fg-tertiary'}`}>
-                        flomo
-                      </span>
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-            {tagCloud.length > 8 && (
-              <div className="mt-1 flex items-center gap-2 text-xs">
-                {tagLimit < tagCloud.length && (
-                  <button className="rounded-md px-2 py-1 text-brand hover:bg-surface-card"
-                    onClick={() => setTagLimit(limit => limit + TAG_PAGE)}>
-                    {tagLimit === 8 ? '展开' : '显示更多'} · 还有 {tagCloud.length - tagLimit} 个标签
-                  </button>
-                )}
-                {tagLimit > 8 && (
-                  <button className="rounded-md px-2 py-1 text-fg-secondary hover:bg-surface-card"
-                    onClick={() => setTagLimit(8)}>收起标签</button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Library controls */}
-        <div
-          role="toolbar"
-          aria-label="卡片库控制"
-          className={`${compact ? 'mb-3' : 'mb-4'} flex min-w-0 items-center gap-2`}
-        >
-          <div
-            data-testid="card-library-control-track"
-            className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto"
-          >
-          <div className="relative shrink-0">
-            <button
-              ref={sortFloating.refs.setReference}
-              {...sortInteractions.getReferenceProps()}
-              aria-expanded={sortMenuOpen}
-              className="flex shrink-0 items-center gap-1 whitespace-nowrap px-2 py-1.5 rounded-lg text-xs text-fg-secondary bg-surface-card border border-line-default hover:bg-surface-panel"
-            >
-              {sortBy === 'related' ? '排序' : sortLabels[sortBy]}
-              <ChevronDown size={10} />
-            </button>
-            {sortMenuOpen && (
-              <FloatingPortal>
-                <div
-                  ref={sortFloating.refs.setFloating}
-                  {...sortInteractions.getFloatingProps()}
-                  className="floating-menu z-[1000]"
-                  style={sortFloating.floatingStyles}
-                >
-                  {SORT_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      aria-pressed={sortBy === opt.value}
-                      onClick={() => {
-                        setSortBy(opt.value)
-                        setSortMenuOpen(false)
-                      }}
-                      className={`floating-menu-item ${sortBy === opt.value ? 'floating-menu-item-active' : ''}`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </FloatingPortal>
-            )}
-          </div>
-
-          <div className="relative shrink-0">
-            <button
-                ref={tagFloating.refs.setReference}
-              aria-expanded={tagMenuOpen}
-                {...tagInteractions.getReferenceProps()}
-                className="flex max-w-[120px] items-center gap-1 px-2 py-1.5 rounded-lg text-xs text-fg-secondary bg-surface-card border border-line-default hover:bg-surface-panel"
-                title="筛选标签"
-              >
-                <span className="truncate">{tagFilter ? `#${tagFilter}` : '全部标签'}</span>
-                <ChevronDown size={10} className="shrink-0" />
-              </button>
-            {tagMenuOpen && (
-              <FloatingPortal>
-                <div
-                  ref={tagFloating.refs.setFloating}
-                  {...tagInteractions.getFloatingProps()}
-                  className="floating-menu z-[1000] max-w-[min(280px,90vw)] max-h-72 overflow-y-auto"
-                  style={tagFloating.floatingStyles}
-                >
-                  {tagCloud.length > TAG_PAGE && (
-                    <input className="mx-2 mb-1 w-44 rounded-md bg-surface-panel px-2 py-1 text-xs text-fg-primary"
-                      aria-label="搜索标签" placeholder="搜索标签" value={tagQuery}
-                      onChange={event => {
-                        setTagQuery(event.target.value)
-                        setMenuLimit(TAG_PAGE)
-                      }} />
-                  )}
-                  <button
-                    aria-pressed={!tagFilter}
-                    onClick={() => {
-                      setTagFilter(null)
-                      setTagMenuOpen(false)
-                    }}
-                    className={`floating-menu-item ${!tagFilter ? 'floating-menu-item-active' : ''}`}
-                  >
-                    全部标签
-                  </button>
-                  {menuTags.slice(0, menuLimit).map((t) => (
-                    <button
-                      key={t.name}
-                      aria-pressed={tagFilter === t.name}
-                      onClick={() => {
-                        setTagFilter(t.name)
-                        setTagMenuOpen(false)
-                      }}
-                      className={`floating-menu-item ${tagFilter === t.name ? 'floating-menu-item-active' : ''}`}
-                    >
-                      <span className="truncate">#{t.name}</span>
-                      <span className="ml-1 text-fg-tertiary">{t.count}</span>
-                    </button>
-                  ))}
-                  {menuTags.length > menuLimit && (
-                    <button className="floating-menu-item" onClick={() => setMenuLimit(limit => limit + TAG_PAGE)}>
-                      显示更多标签
-                    </button>
-                  )}
-                  {!menuTags.length && <div className="px-3 py-2 text-xs text-fg-tertiary">没有匹配的标签</div>}
-                </div>
-              </FloatingPortal>
-            )}
-          </div>
-
-          <CardLibraryRelevanceButton
-            active={sortBy === 'related'}
-            indexed={indexed}
-            indexing={indexing}
-            progress={progress}
-            total={total}
-            indexError={indexError}
-            editingCardId={activeRelatedCardId}
-            onActivate={sortBy === 'related' ? exitRelatedSort : activateRelatedSort}
-          />
-          </div>
-          <button
-            type="button"
-            data-testid="card-library-flomo-sync"
-            aria-label={accessToken ? '同步 Flomo' : '连接 Flomo'}
-            title={accessToken ? '同步 Flomo' : '连接 Flomo'}
-            onClick={handleSyncClick}
-            disabled={syncing}
-            className="btn-base flex size-8 shrink-0 items-center justify-center whitespace-nowrap rounded-lg border border-line-default bg-surface-card text-fg-secondary hover:bg-surface-card-hover disabled:opacity-50"
-          >
-            <RefreshCw size={14} aria-hidden="true" className={syncing ? 'animate-spin' : ''} />
-          </button>
-        </div>
-
-        {tagFilter && (
-          <div className="mb-3 px-3 py-2 rounded-lg text-xs flex items-center justify-between gap-2 bg-surface-card text-fg-secondary border border-brand/30">
-            <span className="flex items-center gap-1.5">
-              按标签过滤：<span className="font-medium text-brand">#{tagFilter}</span>
-              <span className="text-fg-tertiary">· {visibleCards.length} 条结果</span>
-            </span>
-            <button
-              onClick={() => setTagFilter(null)}
-              className="p-0.5 rounded hover:bg-surface-panel text-fg-tertiary hover:text-fg-primary"
-              title="清除标签过滤"
-            >
-              <X size={14} />
-            </button>
-          </div>
-        )}
 
         {/* Info bars */}
-        {(searchMode === 'semantic' || searchMode === 'hybrid') && searchQuery.trim() && (
+        {query && (ocrPending > 0 || ocrFailed > 0) && (
+          <div className="mb-2 text-xs text-fg-secondary">
+            {ocrPending > 0 && `正在识别 ${ocrPending} 张图片 `}
+            {ocrFailed > 0 && `${ocrFailed} 张图片未识别，可在图片上重试`}
+          </div>
+        )}
+        {usesTextSearch && !indexed && searchMode === 'semantic' && (
+          <div className="mb-3 flex items-center gap-2 text-xs text-fg-secondary">
+            语义索引暂不可用
+            <button className="text-accent-blue" onClick={() => setSearchMode('keyword')}>改用关键词</button>
+          </div>
+        )}
+        {currentTextSearch && (
           <div className="mb-3 px-3 py-2 rounded-lg text-xs flex items-center gap-2 bg-surface-card text-fg-secondary">
-            {searching ? (
+            {currentTextSearch?.results === null ? (
               <><Loader2 size={14} className="animate-spin" /> 语义搜索中...</>
             ) : (
               <>
-                {Object.keys(searchScores).length > 0
-                  ? `语义搜索完成 · ${visibleCards.length} 条结果`
-                  : (indexed ? '未找到语义相关卡片' : '请先在设置中向量化卡片')}
+                {textResults.size > 0
+                  ? `语义搜索完成 · ${visibleCards.filter(card => textResults.has(card.id)).length} 条结果`
+                  : '未找到语义相关卡片'}
               </>
             )}
           </div>
         )}
 
-        {visibleCards.length === 0 ? (
+        {usesTextSearch && searchMode === 'semantic' && !currentTextSearch?.results ? (
+          indexed && !currentTextSearch && <div className="text-xs text-fg-secondary">按回车开始语义搜索</div>
+        ) : visibleCards.length === 0 ? (
           <EmptyState
             icon={<GalleryVerticalEnd size={24} />}
             text={
-              tagFilter
-                ? `没有带 #${tagFilter} 标签的卡片`
+              tagFilters.length > 0
+                ? `没有带 #${tagFilters.join('、#')} 标签的卡片`
                 : sortBy === 'related' && !activeRelatedCardId
                   ? '请先选中一张卡片'
                   : sortBy === 'related' && !indexed
@@ -792,22 +946,34 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
             }
           />
         ) : (
-          <div ref={grid} className="grid" style={gridStyle} data-testid="card-library-grid">
-            {visibleCards.slice(from, to).map((card, offset) => {
-              const index = from + offset
-              const isOnCanvas = hasCurrentCanvasPresence && canvasCardIds.has(card.id)
+          <div ref={grid} className={masonry ? undefined : 'grid'} style={gridStyle} data-testid="card-library-grid">
+            {items.map(({ index, ref, style }) => {
+              const card = visibleCards[index]
+              const isOnCanvas = compact && hasCurrentCanvasPresence && canvasCardIds.has(card.id)
               return (
               <div
                 key={card.id}
+                ref={ref}
                 className={isInitialReveal && index < 12 ? 'card-library-card-reveal' : undefined}
-                style={isInitialReveal && index < 12 ? { animationDelay: `${index * 6}ms` } : undefined}
+                style={isInitialReveal && index < 12 ? { ...style, animationDelay: `${index * 6}ms` } : style}
               >
                 <CardItem
+                  masonry={masonry}
+                  compact={compact}
                   card={card}
-                  score={searchScores[card.id]}
+                  onOpen={openDetail}
+                  onRelated={showRelated}
+                  selecting={!!selection.selected}
+                  selected={selection.selected?.has(card.id) ?? false}
+                  onSelect={selection.toggle}
+                  score={usesTextSearch ? textResults.get(card.id)?.score : relatedScores[card.id]}
+                  match={keywordMatches.get(card.id)?.blockId ? keywordMatches.get(card.id) : textResults.get(card.id)?.matches?.[0]}
+                  autoTags={displayedAutoTags[card.id]}
                   isOnCanvas={isOnCanvas}
                   onDragStart={handleDragStart}
                   onClick={handleClick}
+                  onMatchClick={handleMatchClick}
+                  onIgnoreAutoTag={handleIgnoreAutoTag}
                 />
               </div>
               )
@@ -816,19 +982,32 @@ export function CardLibraryView({ onOpenSettings, compact = false }: CardLibrary
         )}
 
 
-        <div className="px-3 py-2 text-[10px] text-center text-fg-secondary">
+        {compact && <div className="px-3 py-2 text-center text-[10px] text-fg-secondary">
           拖拽到画布创建引用 · 按住 Alt 拖拽创建新实例
-        </div>
+        </div>}
         </div>
       </div>
+      {!compact && selection.bar}
+      {detail && !editorId && cards[detail.id] && (
+        <LibraryDetail key={detail.id} card={cards[detail.id]} focusId={detail.focusId}
+          onClose={() => setDetails(stack => stack.slice(0, -1))}
+          onOpen={openDetail} onEdit={viewCard} />
+      )}
 
-      {editingResultId && createPortal(
-        <CardEditDialog
-          cardId={editingResultId}
+      {imageHit && imageHit.path === workspacePath && (
+        <ImageOcrDialog key={imageHit.media} media={imageHit.media} initialQuery={imageHit.query} onClose={() => setImageHit(null)} />
+      )}
+      {editorId && (!resultLocation || resultLocation.search === currentTextSearch) && createPortal(
+        <CardEditDialog key={editorId}
+          cardId={editorId}
+          libraryAnnotations={{ onEdit: viewCard, onOpen: openDetail, focusId: detail?.focusId }}
           sourceRect={sourceRect}
+          revealBlockId={resultLocation?.blockId}
           onClose={() => {
+            if (!editingResultId) setDetails(stack => stack.slice(0, -1))
             setEditingResultId(null)
             setSourceRect(null)
+            setResultLocation(null)
           }}
         />,
         document.body

@@ -3,12 +3,12 @@ import { createReadStream, createWriteStream } from 'fs'
 import { access, mkdir, rename, stat, unlink, writeFile } from 'fs/promises'
 import { basename, extname, join } from 'path'
 import { pipeline } from 'stream/promises'
-import sharp from 'sharp'
 
 export interface StoreWorkspaceMediaInput {
   bytes: Uint8Array | number[]
   mimeType: string
   name: string
+  attachment?: boolean
 }
 
 export interface StoreWorkspaceMediaPathInput {
@@ -19,7 +19,7 @@ export interface StoreWorkspaceMediaPathInput {
 
 export interface StoredWorkspaceMediaResult {
   assetId: string
-  kind: 'image' | 'video'
+  kind: 'image' | 'video' | 'file'
   mimeType: string
   name: string
   size: number
@@ -121,10 +121,10 @@ export async function getFileContentAssetId(sourcePath: string) {
   return hash.digest('hex')
 }
 
-function validateMediaSize(kind: 'image' | 'video', byteLength: number) {
+function validateMediaSize(kind: StoredWorkspaceMediaResult['kind'], byteLength: number) {
   const maxBytes = kind === 'video' ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES
   if (byteLength === 0) throw new Error('Media file is empty')
-  if (byteLength > maxBytes) throw new Error(`${kind === 'video' ? 'Video' : 'Image'} file is too large`)
+  if (byteLength > maxBytes) throw new Error('Media file is too large')
 }
 
 async function addImageMetadataAndVariants(
@@ -133,6 +133,7 @@ async function addImageMetadataAndVariants(
   mediaDir: string,
 ) {
   if (result.kind !== 'image' || result.mimeType === 'image/svg+xml' || result.mimeType === 'image/gif') return result
+  const sharp = (await import('sharp')).default
 
   const metadata = await sharp(input, { animated: false }).rotate().metadata()
   result.width = metadata.autoOrient.width ?? metadata.width
@@ -161,11 +162,13 @@ export async function storeWorkspaceMedia(
   input: StoreWorkspaceMediaInput,
 ): Promise<StoredWorkspaceMediaResult> {
   const bytes = Uint8Array.from(input.bytes)
-  const mimeType = normalizeMediaMimeType(input.mimeType, input.name)
-  const extension = MIME_EXTENSIONS[mimeType]
+  const mimeType = input.attachment
+    ? (input.mimeType === 'application/pdf' || extname(input.name).toLowerCase() === '.pdf' ? 'application/pdf' : 'application/octet-stream')
+    : normalizeMediaMimeType(input.mimeType, input.name)
+  const extension = input.attachment ? (mimeType === 'application/pdf' ? 'pdf' : 'bin') : MIME_EXTENSIONS[mimeType]
   if (!extension) throw new Error('Unsupported media type')
 
-  const kind = mimeType.startsWith('video/') ? 'video' : 'image'
+  const kind = input.attachment ? 'file' : mimeType.startsWith('video/') ? 'video' : 'image'
   validateMediaSize(kind, bytes.byteLength)
 
   const assetId = getContentAssetId(bytes)

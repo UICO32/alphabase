@@ -5,7 +5,9 @@ import type { Edge, Node } from '@xyflow/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useCardNodeActions } from './useCardNodeActions'
 import { useBoardStore } from '../../stores/boardStore'
+import { serializeBoardData } from '../../sync/boardSnapshot'
 import { setActiveSyncEngine } from '../../sync/syncEngineRef'
+import { COLLAPSED_CARD_HEIGHT } from '../../types/card'
 
 const SOURCE_BOARD = 'board-a'
 const TARGET_BOARD = 'board-b'
@@ -67,17 +69,55 @@ afterEach(() => {
 function renderActions(sourceNode = cardNode) {
   const setNodes = vi.fn()
   const setEdges = vi.fn()
+  const snapshotNow = vi.fn()
+  const updateCard = vi.fn()
   const hook = renderHook(() => useCardNodeActions({
     cardId: CARD_ID,
-    isCollapsed: false,
-    updateCard: vi.fn(),
+    isCollapsed: sourceNode.data.collapsed === true,
+    updateCard,
+    snapshotNow,
     setNodes: setNodes as never,
     setEdges: setEdges as never,
     getNode: ((id: string) => (id === CARD_ID ? sourceNode : undefined)) as never,
     getEdges: (() => [relatedEdge, unrelatedEdge]) as never,
   }))
-  return { ...hook, setNodes, setEdges }
+  return { ...hook, setNodes, setEdges, snapshotNow, updateCard }
 }
+
+describe('useCardNodeActions.handleToggleCollapse', () => {
+  it('records the board change and restores the expanded size after reloading', () => {
+    const source = { ...cardNode, width: 280, height: 200 }
+    const collapse = renderActions(source)
+    act(() => collapse.result.current.handleToggleCollapse())
+
+    expect(collapse.snapshotNow).toHaveBeenCalledOnce()
+    expect(collapse.updateCard).not.toHaveBeenCalled()
+    const collapsed = collapse.setNodes.mock.calls[0][0]([source])
+    const [reloaded] = serializeBoardData(collapsed, []).nodes
+    expect(reloaded).toMatchObject({ data: { width: 280, height: 200, collapsed: true } })
+    expect(reloaded.width).toBeUndefined()
+    expect(reloaded.height).toBeUndefined()
+
+    const expand = renderActions(reloaded)
+    act(() => expand.result.current.handleToggleCollapse())
+    const [expanded] = expand.setNodes.mock.calls[0][0]([reloaded])
+    expect(expanded).toMatchObject({ width: 280, height: 200, data: { collapsed: false } })
+  })
+
+  it('recovers the previous height of an older collapsed card', () => {
+    const source = {
+      ...cardNode,
+      width: 280,
+      height: COLLAPSED_CARD_HEIGHT,
+      data: { cardId: CARD_ID, collapsed: true, prevHeight: 240 },
+    }
+    const expand = renderActions(source)
+    act(() => expand.result.current.handleToggleCollapse())
+
+    const [expanded] = expand.setNodes.mock.calls[0][0]([source])
+    expect(expanded).toMatchObject({ width: 280, height: 240, data: { collapsed: false } })
+  })
+})
 
 describe('useCardNodeActions.handleMoveToBoard', () => {
   it('跨板移动堆叠卡片时保留原尺寸并移除堆关系', () => {

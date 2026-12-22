@@ -57,14 +57,17 @@ describe('schedulePreviewHTMLRefresh', () => {
     expect(useCardStore.getState().getPreviewHTML(cardId)).toBe('<p>[a]</p>')
     expect(renderBlocksToHTML).toHaveBeenCalledTimes(1)
 
-    useCardStore.getState().updateCard(cardId, { content: '[b]' })
+    useCardStore.getState().updateCard(cardId, { content: '[current]' })
     useCardStore.getState().schedulePreviewHTMLRefresh(cardId)
     expect(idleCallbacks).toHaveLength(1)
     expect(useCardStore.getState().getPreviewHTML(cardId)).toBe('<p>[a]</p>')
     expect(renderBlocksToHTML).toHaveBeenCalledTimes(1)
 
+    // 画布正文不能复用旧文字。后台提交时应复用本次渲染结果。
+    expect(useCardStore.getState().getPreviewHTML(cardId, { requireCurrent: true })).toBe('<p>[current]</p>')
+    expect(renderBlocksToHTML).toHaveBeenCalledTimes(2)
     flushIdleCallbacks()
-    expect(useCardStore.getState().cards[cardId].previewHTML).toBe('<p>[b]</p>')
+    expect(useCardStore.getState().cards[cardId].previewHTML).toBe('<p>[current]</p>')
     expect(renderBlocksToHTML).toHaveBeenCalledTimes(2)
   })
 

@@ -1,0 +1,112 @@
+.library-reference {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+
+button.library-reference:hover {
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+
+.library-reference-thumbnail {
+  display: grid;
+  width: 52px;
+  height: 38px;
+  place-items: center;
+}
+
+.library-reference-thumbnail-text {
+  display: -webkit-box;
+  padding: 3px;
+  overflow: hidden;
+  font-size: 6px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.ui-dialog-content.library-detail {
+  display: flex;
+  flex-direction: column;
+  height: min(760px, calc(100dvh - 2rem));
+}
+
+.library-detail-body {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.library-annotation-footer {
+  flex: 0 0 auto;
+  max-height: 45%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 16px 8px;
+}
+
+.library-note-annotation-footer {
+  padding-inline: 28px;
+}
+
+@container (max-width: 560px) {
+  .library-note-annotation-footer { padding-inline: 20px; }
+}
+
+.library-annotation-composer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--fg-primary) 7%, transparent);
+}
+
+.library-annotation-composer:has(textarea:focus-visible) {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
+.library-detail-media {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  max-height: min(520px, 52dvh);
+  object-fit: contain;
+}
+
+.library-detail-action {
+  display: inline-flex;
+  min-width: 30px;
+  min-height: 30px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  padding: 4px 6px;
+}
+
+.library-detail-action:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.library-detail-action:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.library-detail-note[data-highlighted] {
+  animation: library-annotation-highlight 2s ease-out;
+}
+
+@keyframes library-annotation-highlight {
+  from { background-color: color-mix(in srgb, currentColor 15%, transparent); }
+  to { background-color: transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .library-detail-note[data-highlighted] {
+    animation-duration: 0s;
+  }
+}

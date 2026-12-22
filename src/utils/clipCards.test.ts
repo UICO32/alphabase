@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  getClipId, getVideoEmbedUrl, inferContentKind, isVideoUrl, normalizeClipId,
+  getVideoEmbedUrl, inferContentKind, isVideoUrl, normalizeClipId,
 } from './clipCards'
 
 describe('clipCards helpers', () => {
@@ -26,13 +26,7 @@ describe('clipCards helpers', () => {
     expect(inferContentKind({})).toBeNull()
   })
 
-  it('uses explicit clipId before deriving it from the source url', () => {
-    expect(getClipId({ clipId: 'clip-1', sourceUrl: 'https://example.com/a' })).toBe('clip-1')
-    expect(getClipId({ sourceUrl: 'https://example.com/a/' })).toBe('https://example.com/a')
-    expect(getClipId({})).toBeNull()
-  })
-
-  it('builds embeddable player urls with autoplay off', () => {
+it('builds embeddable player urls with autoplay off', () => {
     expect(getVideoEmbedUrl('https://www.bilibili.com/video/BV1ab411c7mD'))
       .toContain('player.bilibili.com/player.html?bvid=BV1ab411c7mD&autoplay=0')
     expect(getVideoEmbedUrl('https://www.youtube.com/watch?v=abc123'))

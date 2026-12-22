@@ -9,6 +9,7 @@ import { CARD_COLORS, type CardColor } from '../../types/card'
 import { CardEditorEntry } from '../editor/CardEditorEntry'
 import { editorTrace } from '../editor/editorTrace'
 import { Dialog, DialogContent, DialogTitle } from './shadcn/dialog'
+import { LibraryAnnotations, LibraryReference, type LibraryAnnotationActions } from './LibraryReferences'
 
 type DialogPhase = 'morphing' | 'editing'
 const MORPH_FALLBACK_MS = 210
@@ -16,10 +17,13 @@ const MORPH_FALLBACK_MS = 210
 interface CardEditDialogProps {
   cardId: string
   sourceRect: DOMRect | null
+  revealBlockId?: string
+  libraryAnnotations?: LibraryAnnotationActions
   onClose: () => void
 }
 
-export function CardEditDialog({ cardId, sourceRect, onClose }: CardEditDialogProps) {
+export function CardEditDialog({ cardId, sourceRect, revealBlockId, libraryAnnotations, onClose }: CardEditDialogProps) {
+  const readOnly = Boolean(revealBlockId)
   const returnFocusRef = useRef<HTMLElement | null>(typeof document === 'undefined' ? null : document.activeElement as HTMLElement | null)
   const traceLabel = `dialog:${cardId}`
   const isDarkMode = useIsDarkMode()
@@ -89,9 +93,10 @@ export function CardEditDialog({ cardId, sourceRect, onClose }: CardEditDialogPr
   }, [onClose, traceLabel])
 
   const handleChange = useCallback((content: string) => {
+    if (readOnly) return
     clearProseMirrorSuppression(cardId)
     updateCard(cardId, { content })
-  }, [cardId, updateCard])
+  }, [cardId, readOnly, updateCard])
 
   const handleEditorFocus = useCallback(() => {
     const content = useCardStore.getState().cards[cardId]?.content
@@ -100,8 +105,10 @@ export function CardEditDialog({ cardId, sourceRect, onClose }: CardEditDialogPr
 
   const handleCloseWithSnapshot = useCallback(() => {
     if (!open) return
-    const content = useCardStore.getState().cards[cardId]?.content
-    if (content) useEditorHistoryStore.getState().recordSnapshot(cardId, content)
+    if (!readOnly) {
+      const content = useCardStore.getState().cards[cardId]?.content
+      if (content) useEditorHistoryStore.getState().recordSnapshot(cardId, content)
+    }
     // 关闭动画：setOpen(false) 触发 Radix 退出动画（含反向 morph），
     // 动画结束后再真正卸载（超时兜底，防止动画未触发导致无法关闭）
     if (prefersReducedMotion) {
@@ -111,7 +118,7 @@ export function CardEditDialog({ cardId, sourceRect, onClose }: CardEditDialogPr
     setOpen(false)
     if (closeTimerRef.current !== null) clearTimeout(closeTimerRef.current)
     closeTimerRef.current = setTimeout(onClose, 320)
-  }, [cardId, onClose, open, prefersReducedMotion])
+  }, [cardId, onClose, open, prefersReducedMotion, readOnly])
 
   const handleColorChange = useCallback((color: CardColor) => {
     updateCard(cardId, { color })
@@ -147,6 +154,9 @@ export function CardEditDialog({ cardId, sourceRect, onClose }: CardEditDialogPr
         data-card-dialog-phase={phase}
         className="card-edit-dialog-motion flex max-w-none flex-col gap-0 overflow-hidden p-0"
         onAnimationEnd={handleMorphEnd}
+        onOpenAutoFocus={event => {
+          if (!readOnly && libraryAnnotations?.focusId !== undefined) event.preventDefault()
+        }}
         style={{
           ...finalDialogStyle,
           maxWidth: 'none',
@@ -166,10 +176,10 @@ export function CardEditDialog({ cardId, sourceRect, onClose }: CardEditDialogPr
             {visibleTitle ? (
               <DialogTitle className="card-edit-dialog-title">{visibleTitle}</DialogTitle>
             ) : (
-              <DialogTitle className="sr-only">编辑卡片</DialogTitle>
+              <DialogTitle className="sr-only">{readOnly ? '卡片正文' : '编辑卡片'}</DialogTitle>
             )}
             <div className="card-edit-dialog-actions">
-              <div className="card-edit-dialog-palette" role="group" aria-label="卡片颜色">
+              {!readOnly && <><div className="card-edit-dialog-palette" role="group" aria-label="卡片颜色">
                 {(Object.keys(CARD_COLORS) as CardColor[]).map((color) => (
                   <button
                     key={color}
@@ -211,6 +221,7 @@ export function CardEditDialog({ cardId, sourceRect, onClose }: CardEditDialogPr
                 <Trash2 size={14} />
                 <span className="card-edit-dialog-delete-label">删除</span>
               </button>
+              </>}
               <button
                 type="button"
                 onClick={handleCloseWithSnapshot}
@@ -222,21 +233,30 @@ export function CardEditDialog({ cardId, sourceRect, onClose }: CardEditDialogPr
             </div>
           </div>
 
-          <div className="card-edit-dialog-body">
+          <div className="card-edit-dialog-body" data-library-editor={!!libraryAnnotations && !readOnly}>
             <CardEditorEntry
               entryKey={cardId}
-              cardId={cardId}
+              cardId={readOnly ? undefined : cardId}
               content={card.content}
               previewHTML={card.previewHTML}
               onChange={handleChange}
-              onFocus={handleEditorFocus}
+              onFocus={readOnly ? undefined : handleEditorFocus}
               mountEditor={phase === 'editing'}
               revealAfterPaint
+              revealBlockId={revealBlockId}
               debugTraceLabel={traceLabel}
-              editable
+              editable={!readOnly}
               theme={isDarkMode ? 'dark' : 'light'}
             />
+            {!readOnly && libraryAnnotations && phase === 'editing' && card.referenceId && (
+              <div className="mt-3"><LibraryReference card={card} onOpen={libraryAnnotations.onOpen} /></div>
+            )}
           </div>
+          {!readOnly && libraryAnnotations && phase === 'editing' && (
+            <div className="library-annotation-footer library-note-annotation-footer">
+              <LibraryAnnotations card={card} focusId={libraryAnnotations.focusId} onEdit={libraryAnnotations.onEdit} />
+            </div>
+          )}
       </DialogContent>
     </Dialog>
   )

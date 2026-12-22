@@ -1,4 +1,4 @@
-export {}
+import type { SearchResult } from '../stores/embeddingStore'
 
 declare global {
   const __APP_VERSION__: string
@@ -54,6 +54,10 @@ declare global {
   }
   interface Window {
     electronAPI: {
+      markdownImport: typeof import('../../electron/mdImport/preload').markdownImport
+      ocr: {
+        recognize: (workspacePath: string, media: string) => Promise<import('../content/projection').OcrResult>
+      }
       readonly isMac: boolean
       fs: {
         readFile: (path: string) => Promise<Uint8Array>
@@ -74,6 +78,11 @@ declare global {
           name: string
         }) => Promise<StoredWorkspaceMedia>
         storeFile?: (workspacePath: string, file: File) => Promise<StoredWorkspaceMedia | null>
+        storeAttachment: (workspacePath: string, input: {
+          bytes: Uint8Array
+          mimeType: string
+          name: string
+        }) => Promise<Omit<StoredWorkspaceMedia, 'kind'> & { kind: 'file' }>
       }
       dialog: {
         openDirectory: () => Promise<string | null>
@@ -110,6 +119,7 @@ declare global {
         downloadImg: (url: string, destPath: string) => Promise<{ success: boolean; error?: string }>
       }
       embedding: {
+        suggestTags: (workspacePath: string, ids: string[], tags: Record<string, string[]>) => Promise<Record<string, string[]>>
         init: (workspacePath: string) => Promise<{
           modelLoaded: boolean
           storeLoaded: boolean
@@ -134,6 +144,7 @@ declare global {
           totalCards: number
           error?: string
         }>
+        indexCards?: (path: string, ids: string[]) => Promise<Array<{ success: boolean; changed?: boolean; error?: string }>>
         indexCard: (cardId: string) => Promise<{
           success: boolean
           indexed?: boolean
@@ -155,8 +166,8 @@ declare global {
           computedAt: number
           error?: string
         }>
-        search: (cardId: string, topK?: number) => Promise<{ results: Array<{ cardId: string; score: number; modality: string }> }>
-        searchByText: (query: string, topK?: number) => Promise<{ results: Array<{ cardId: string; score: number; modality: string }>; error?: string }>
+        search: (cardId: string, topK?: number) => Promise<{ results: SearchResult[] }>
+        searchByText: (query: string, topK?: number) => Promise<{ results: SearchResult[]; error?: string }>
         cancel: () => Promise<{ cancelled: boolean }>
         getStatus: () => Promise<{
           initialized: boolean
@@ -169,15 +180,9 @@ declare global {
         }>
         checkModel: () => Promise<{ available: boolean }>
         setThreshold: (value: number) => Promise<{ success: boolean }>
-        downloadModel: () => Promise<{ success?: boolean; error?: string }>
-        cancelDownload: () => Promise<{ cancelled: boolean }>
-        getDownloadConfig: () => Promise<{ configured: boolean; modelDir: string }>
         onProgress: (callback: (data: { current: number; total: number }) => void) => () => void
         onComplete: (callback: (data: { totalCards: number; indexedCount: number; newIndexed: number; skipped: number; empty: number; failed: number; removed: number }) => void) => () => void
         onError: (callback: (data: { message: string }) => void) => () => void
-        onDownloadProgress: (callback: (data: { progress: number; currentFile: string }) => void) => () => void
-        onDownloadComplete: (callback: (data: { success: boolean }) => void) => () => void
-        onDownloadError: (callback: (data: { message: string; cancelled?: boolean }) => void) => () => void
       }
       startup: {
         log: (data: any) => Promise<void>
@@ -187,6 +192,7 @@ declare global {
       onFlushBeforeClose: (callback: () => Promise<void>) => () => void
       app: {
         getVersion: () => Promise<string>
+        exportDiagnostics: (source: 'recent' | 'incident', filter: 'stalls' | 'all') => Promise<'saved' | 'cancelled' | 'missing' | 'failed'>
         readChangelog: () => Promise<string>
       }
       workspace: {

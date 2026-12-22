@@ -30,8 +30,14 @@ export function getNodeBoundsForIndex(node: Node): IndexedNodeBounds {
   const data = node.data as Record<string, unknown>
   const type = node.type ?? 'card'
 
-  let width = Number(data.width ?? node.width)
-  let height = Number(data.height ?? node.height)
+  // 媒体的 data 保存原图像素，画布显示尺寸由节点控制。自适应卡片以实测为准。
+  const media = type === 'media'
+  let width = Number(media
+    ? node.width ?? node.measured?.width ?? node.initialWidth ?? data.width
+    : node.measured?.width ?? data.width ?? node.width)
+  let height = Number(media
+    ? node.height ?? node.measured?.height ?? node.initialHeight ?? data.height
+    : node.measured?.height ?? data.height ?? node.height)
 
   if (!Number.isFinite(width) || width <= 0) {
     width = type === 'frame' ? DEFAULT_FRAME_WIDTH : type === 'media' ? DEFAULT_MEDIA_WIDTH : type === 'text' ? DEFAULT_TEXT_WIDTH : DEFAULT_CARD_WIDTH
@@ -41,7 +47,7 @@ export function getNodeBoundsForIndex(node: Node): IndexedNodeBounds {
     height = type === 'frame' ? DEFAULT_FRAME_HEIGHT : type === 'media' ? DEFAULT_MEDIA_HEIGHT : type === 'text' ? DEFAULT_TEXT_HEIGHT : DEFAULT_CARD_HEIGHT
   }
 
-  if (type === 'card' && data.collapsed === true) {
+  if (type === 'card' && data.collapsed === true && !node.measured?.height) {
     height = COLLAPSED_CARD_HEIGHT
   }
 

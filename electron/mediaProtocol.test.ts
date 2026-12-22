@@ -20,9 +20,11 @@ describe('parseByteRange', () => {
 })
 
 describe('mediaMimeType', () => {
-  it('recognizes image and video media types', () => {
+  it('recognizes image, video and attachment media types', () => {
     expect(mediaMimeType('asset.w512.webp')).toBe('image/webp')
     expect(mediaMimeType('clip.mp4')).toBe('video/mp4')
     expect(mediaMimeType('clip.webm')).toBe('video/webm')
+    expect(mediaMimeType('notes.pdf')).toBe('application/pdf')
+    expect(mediaMimeType('notes.bin')).toBe('application/octet-stream')
   })
 })

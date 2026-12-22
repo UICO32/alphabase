@@ -113,7 +113,7 @@ test.describe('card editor text selection', () => {
     }
   })
 
-  test('预览直接反向拖选保留选区，抓手移动可撤销，加号在目标段后插入', async ({ page }) => {
+  test('单击进入编辑后反向拖选保留选区，抓手移动可撤销，加号在目标段后插入', async ({ page }) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'abase-block-tools-'))
     try {
       seedWorkspace(tmpDir)
@@ -123,7 +123,10 @@ test.describe('card editor text selection', () => {
       const preview = node.locator('.card-preview-native p').first()
       await expect(preview).toBeVisible()
       const position = await node.boundingBox()
-      const range = await preview.evaluate(p => {
+      await preview.click()
+      const editor = node.locator('.ProseMirror')
+      await expect(editor).toBeFocused()
+      const range = await editor.locator('p').first().evaluate(p => {
         const range = document.createRange()
         range.setStart(p.firstChild!, 1)
         range.setEnd(p.firstChild!, 6)
@@ -134,7 +137,6 @@ test.describe('card editor text selection', () => {
       await page.mouse.down()
       await page.mouse.move(range.left, range.y, { steps: 10 })
       await page.mouse.up()
-      const editor = node.locator('.ProseMirror')
       await expect(editor).toBeFocused()
       await expect.poll(async () => (await readSelection(page)).selText).toBe(range.text)
       const rows = editor.locator('p')
@@ -247,20 +249,19 @@ test.describe('card editor text selection', () => {
       const openPanel = page.getByRole('button', { name: '打开右侧面板' })
       const panel = page.locator('[data-right-panel-content]')
       const cardTab = panel.getByRole('tab', { name: '卡片', exact: true })
-      const editorTab = panel.getByRole('tab', { name: '编辑', exact: true })
+      const sideEditor = panel.locator('.ProseMirror')
       const preview = card.locator('.card-preview-native p').first()
       await expect(preview).toBeVisible()
       if (await openPanel.isVisible()) await openPanel.click()
       await preview.click()
       const inlineEditor = card.locator('.ProseMirror')
       await expect(inlineEditor).toBeFocused()
-      await expect(editorTab).toHaveCount(0)
+      await expect(sideEditor).toHaveCount(0)
 
       const openEditor = card.getByRole('button', { name: '在右侧面板中编辑' })
       await openEditor.click()
       await expect(cardTab).toHaveAttribute('aria-selected', 'true')
-      await expect(editorTab).toHaveAttribute('aria-selected', 'true')
-      const sideEditor = panel.locator('.ProseMirror')
+      await expect(sideEditor).toBeEditable()
       await expect(sideEditor).toContainText('第一段：从尾部选中到段落头部测试')
 
       const paragraphStart = { position: { x: 1, y: 8 } }
@@ -282,7 +283,7 @@ test.describe('card editor text selection', () => {
     }
   })
 
-  test('窄卡片头部无重叠，边缘热区稳定，正文显示文本光标，色块可直接选择', async ({ page }) => {
+  test('窄卡片头部无重叠，边缘热区稳定，预览显示抓手，色块可直接选择', async ({ page }) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'abase-card-chrome-'))
     seedWorkspace(tmpDir, 200)
     await installTestWorkspaceFs(page, tmpDir)
@@ -291,7 +292,7 @@ test.describe('card editor text selection', () => {
       const card = page.locator('.card-node-default')
       const edit = card.locator('.card-preview-native p').first()
       await expect(edit).toBeVisible()
-      await expect(edit).toHaveCSS('cursor', 'text')
+      await expect(edit).toHaveCSS('cursor', 'grab')
       const bounds = (await card.boundingBox())!
       const more = card.getByRole('button', { name: '更多操作' })
       // 穿过边线并往返数次，悬停工具条保持可见。
@@ -299,13 +300,13 @@ test.describe('card editor text selection', () => {
         await page.mouse.move(bounds.x + bounds.width / 2, y)
         await expect(more).toBeVisible()
       }
-      const actions = await card.locator('.card-drag-handle button:not(.canvas-card-summary button)').evaluateAll(buttons => buttons.map(button => {
+      const actions = await card.locator('.card-drag-handle button').evaluateAll(buttons => buttons.map(button => {
         const r = button.getBoundingClientRect()
         const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
         return { inside: button.contains(hit), top: r.top, bottom: r.bottom }
       }))
-      // 卡片工具条：折叠、发起连接、侧边编辑、更多操作（摘要按钮单独排除）。
-      expect(actions.length).toBeGreaterThanOrEqual(4)
+      // 折叠、连接、侧边编辑、AI 摘要及其下拉按钮、更多操作。
+      expect(actions.length).toBeGreaterThanOrEqual(6)
       expect(actions.every(action => action.inside && action.top >= bounds.y && action.bottom < bounds.y + 36)).toBeTruthy()
 
       await more.press('Enter')

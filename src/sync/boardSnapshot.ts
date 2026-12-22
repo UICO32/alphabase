@@ -23,6 +23,7 @@ export function serializeBoardData(nodes: Node[], edges: Edge[]): SerializableBo
       type: 'connection',
       sourceHandle: e.sourceHandle ?? undefined,
       targetHandle: e.targetHandle ?? undefined,
+      ...(e.data?.anchorsLocked === true && { data: { anchorsLocked: true as const } }),
     })),
   }
 }

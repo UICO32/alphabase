@@ -165,7 +165,7 @@ export default defineConfig(({ mode }) => {
         'zustand/vanilla',
         'react', 'react-dom',
         '@xyflow/react',
-        '@blocknote/core', '@blocknote/react', '@blocknote/mantine',
+        '@blocknote/core', '@blocknote/core/locales', '@blocknote/react', '@blocknote/mantine',
         'lucide-react',
         'dompurify',
         'ts-md5',

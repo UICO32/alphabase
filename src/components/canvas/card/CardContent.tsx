@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ExternalLink, Play } from 'lucide-react'
-import type { BlockNoteEditorHandle } from '../../editor/BlockNoteEditor'
+import type { BlockNoteEditorHandle, BlockNoteEditorProps } from '../../editor/BlockNoteEditor'
 import { useCardStore } from '../../../stores/cardStore'
 import { useLibraryStore } from '../../../stores/libraryStore'
 import { usePanelStore } from '../../../stores/panelStore'
@@ -10,6 +10,7 @@ import { ClipCardFace } from './ClipCardFace'
 import { ClipInlineWebview } from './ClipInlineWebview'
 import { inferContentKind } from '../../../utils/clipCards'
 import { EMPTY_CARD_PREVIEW, sanitizePreviewHTML } from '../../../converters/previewSanitizer'
+import { NativeCardPreview } from '../../editor/NativeCardPreview'
 
 interface CardContentProps {
   isEditing: boolean
@@ -20,11 +21,14 @@ interface CardContentProps {
   enforceInitialHeading?: boolean
   onChange: (content: string) => void
   onUserInput?: () => void
+  onBlockLayout?: BlockNoteEditorProps['onBlockLayout']
+  onRevealOverflow?: () => void
   onFocus?: () => void
   onBlur: () => void
   onCanvasMount?: () => void
   editorRef: React.Ref<BlockNoteEditorHandle>
   textColor: string
+  maxTextHeight?: number
   onNavigateToCard?: (cardId: string) => void
   onTagClick?: (tagName: string) => void
   onAutoHeight?: (contentHeight: number) => void
@@ -39,11 +43,14 @@ export const CardContent = memo(function CardContent({
   enforceInitialHeading,
   onChange,
   onUserInput,
+  onBlockLayout,
+  onRevealOverflow,
   onFocus,
   onBlur,
   onCanvasMount,
   editorRef,
   textColor,
+  maxTextHeight,
   onNavigateToCard,
   onTagClick,
   onAutoHeight,
@@ -117,7 +124,11 @@ export const CardContent = memo(function CardContent({
         <div
           ref={textBodyRef}
           className="card-body-text h-full overflow-y-auto px-4"
-          style={{ fontSize: 'var(--content-font-size, 14px)', lineHeight: 'var(--content-line-height, 1.6)' }}
+          style={{
+            fontSize: 'var(--content-font-size, 14px)',
+            lineHeight: 'var(--content-line-height, 1.6)',
+            maxHeight: maxTextHeight,
+          }}
           onScroll={isEditing ? captureEditingScroll : undefined}
           onWheel={!isEditing ? () => { editingScrollTopRef.current = 0 } : undefined}
           onBlurCapture={isEditing ? captureEditingScroll : undefined}
@@ -131,6 +142,8 @@ export const CardContent = memo(function CardContent({
               onCanvasMount={onCanvasMount}
               onChange={onChange}
               onUserInput={onUserInput}
+              onBlockLayout={onBlockLayout}
+              onRevealOverflow={onRevealOverflow}
               onFocus={onFocus}
               onBlur={onBlur}
               theme={isDarkMode ? 'dark' : 'light'}
@@ -148,13 +161,12 @@ export const CardContent = memo(function CardContent({
 })
 
 const CardPreview = memo(function CardPreview({ cardId, previewHTML }: Pick<CardContentProps, 'cardId' | 'previewHTML' | 'content'>) {
-  const raw = previewHTML || useCardStore.getState().getPreviewHTML(cardId) || EMPTY_CARD_PREVIEW
+  // 画布正文接管编辑器时，不能先画上一版文字再等待空闲刷新。
+  const raw = previewHTML || useCardStore.getState().getPreviewHTML(cardId, { requireCurrent: true }) || EMPTY_CARD_PREVIEW
   const sanitizedHTML = useMemo(() => sanitizePreviewHTML(raw), [raw])
   return (
-    <div
-      className="bn-editor bn-default-styles card-preview-native card-preview-content"
-      style={{ wordBreak: 'break-word', whiteSpace: 'break-spaces' }}
-      dangerouslySetInnerHTML={{ __html: sanitizedHTML }}
+    <NativeCardPreview
+      sanitizedHTML={sanitizedHTML}
       onClickCapture={(e) => {
         const anchor = (e.target as HTMLElement).closest('a')
         if (anchor && (anchor.href.startsWith('http://') || anchor.href.startsWith('https://'))) {

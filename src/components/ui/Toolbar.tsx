@@ -1,7 +1,7 @@
 import { useLibraryStore } from '../../stores/libraryStore'
-import { useFrameInteraction, enterLassoMode, enterTextToolMode } from '../canvas/utils/frameInteraction'
+import { useFrameInteraction, enterLassoMode } from '../canvas/utils/frameInteraction'
 import { emit } from '../../stores/eventBus'
-import { Plus, ZoomIn, ZoomOut, Maximize, Scissors, Frame, Axis3d, GalleryVerticalEnd, Type } from 'lucide-react'
+import { Plus, ZoomIn, ZoomOut, Maximize, Scissors, Frame, Axis3d, GalleryVerticalEnd } from 'lucide-react'
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from '@/components/ui/shadcn/tooltip'
 
 interface ToolbarProps {
@@ -15,7 +15,6 @@ export function Toolbar({ onAddCard, onClipUrl, showTopography, onToggleTopograp
   // 只订阅整数百分比，缩放微调时（如 100%→99.9%）不触发工具栏重渲染
   const zoomPercent = useLibraryStore(s => Math.round(s.zoom * 100))
   const isLassoMode = useFrameInteraction(s => s.lassoMode)
-  const isTextToolMode = useFrameInteraction(s => s.textToolMode)
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -75,20 +74,6 @@ export function Toolbar({ onAddCard, onClipUrl, showTopography, onToggleTopograp
               </button>
             </TooltipTrigger>
             <TooltipContent side="top">框选创建 Frame</TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                onClick={enterTextToolMode}
-                aria-label="文本注释工具"
-                aria-pressed={isTextToolMode}
-                className={`action-icon-btn p-2 rounded-full ${isTextToolMode ? 'bg-surface-card-active text-accent-blue' : ''}`}
-              >
-                <Type size={16} />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="top">文本注释（点击画布放置）</TooltipContent>
           </Tooltip>
         </div>
 

@@ -25,7 +25,7 @@ export const CARD_COLORS: Record<CardColor, CardColorDef> = {
   gray:   { stroke: '#9CA3AF', fillLight: '#F3F4F6', fillDark: '#232326', textLight: '#18181B', textDark: '#D4D4D8', mutedLight: '#18181B99', mutedDark: '#D4D4D8A6' },
 }
 
-export const DEFAULT_CARD_WIDTH = 280
+export const DEFAULT_CARD_WIDTH = 364
 export const DEFAULT_CARD_HEIGHT = 200
 export const CARD_HEADER_HEIGHT = 36
 export const DEFAULT_CARD_CONTENT = '[{"type":"heading","props":{"level":2},"content":[]}]'
@@ -83,13 +83,27 @@ export interface TextAnnotationNodeData extends Record<string, unknown> {
   height?: number
 }
 
+export interface CardRowMembership {
+  id: string
+  index: number
+  collapsed: boolean
+  annotation?: string
+}
+
 export interface CardNodeData extends Record<string, unknown> {
   cardId: string
   color: CardColor
   width?: number
+  lightWidth?: number
+  heightBeforeShrink?: number
   height?: number
+  fixedHeight?: boolean
   collapsed?: boolean
+  prevHeight?: number
+  thought?: 'auto' | 'open'
   stack?: { id: string; index: number }
+  row?: CardRowMembership
+  detachedRowAnnotation?: string
   annotationText?: string
   frameId?: string
   frameLayout?: FrameLayout

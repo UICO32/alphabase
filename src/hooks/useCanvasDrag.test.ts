@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
 import { act, renderHook } from '@testing-library/react'
-import type { Node, ReactFlowInstance } from '@xyflow/react'
+import type { Edge, Node, ReactFlowInstance } from '@xyflow/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CanvasSpatialIndex } from '../components/canvas/utils/canvasSpatialIndex'
+import { createCanvasSpatialIndex, type CanvasSpatialIndex } from '../components/canvas/utils/canvasSpatialIndex'
 import { useCanvasDrag } from './useCanvasDrag'
+import { useCanvasConnection } from './useCanvasConnection'
+import { serializeBoardData } from '../sync/boardSnapshot'
 import { embeddingStore } from '../stores/embeddingStore'
 import { useFrameInteraction } from '../components/canvas/utils/frameInteraction'
 import { kanbanDragPreview } from '../components/canvas/utils/kanbanDragPreview'
@@ -15,6 +17,48 @@ afterEach(() => {
 })
 
 describe('useCanvasDrag spatial index reuse', () => {
+  it('preserves shared manual anchors after serialization and keeps legacy edges automatic', () => {
+    const source: Node = { id: 'source', type: 'card', position: { x: 600, y: 0 }, data: {} }
+    const left: Node = { id: 'left', type: 'card', position: { x: 0, y: 0 }, data: {} }
+    const middle: Node = { id: 'middle', type: 'card', position: { x: 300, y: 0 }, data: {} }
+    let edges: Edge[] = [{ id: 'legacy', source: source.id, target: left.id, sourceHandle: 'top', targetHandle: 'bottom-target' }]
+    const setEdges = (update: Edge[] | ((previous: Edge[]) => Edge[])) => {
+      edges = typeof update === 'function' ? update(edges) : update
+    }
+    const nodes = [source, left, middle]
+    const reactFlowInstance = {
+      current: {
+        getViewport: () => ({ x: 0, y: 0, zoom: 1 }),
+        getNodes: () => nodes,
+        getNode: (id: string) => nodes.find(node => node.id === id),
+      } as unknown as ReactFlowInstance,
+    }
+    const { result } = renderHook(() => ({
+      connection: useCanvasConnection({ setEdges }),
+      drag: useCanvasDrag({
+        reactFlowInstance,
+        spatialIndexRef: { current: createCanvasSpatialIndex(nodes) },
+        setEdges,
+        setNodes: vi.fn(),
+      }),
+    }))
+    const connection = { source: source.id, target: left.id, sourceHandle: 'right', targetHandle: 'left-target' }
+    act(() => {
+      result.current.connection.onConnect(connection)
+      result.current.connection.onConnect({ ...connection, target: middle.id })
+      result.current.connection.onConnect(connection)
+    })
+
+    edges = JSON.parse(JSON.stringify(serializeBoardData(nodes, edges))).edges
+    act(() => result.current.drag.onNodeDrag({} as never, source, [source]))
+
+    expect(edges.map(edge => [edge.sourceHandle, edge.targetHandle, edge.data?.anchorsLocked])).toEqual([
+      ['left', 'right-target', undefined],
+      ['right', 'left-target', true],
+      ['right', 'left-target', true],
+    ])
+  })
+
   it('queries the shared canvas index for snapping and frame hover', () => {
     const draggedNode = {
       id: 'dragged',
@@ -50,6 +94,40 @@ describe('useCanvasDrag spatial index reuse', () => {
     expect(queryRect).toHaveBeenCalledTimes(2)
   })
 
+  it('snaps the dragged selection by its outer bounds and applies one offset to all nodes', () => {
+    const draggedNodes: Node[] = [49, 0, 100].map((x, index) => ({
+      id: `dragged-${index}`,
+      type: 'text',
+      position: { x, y: 0 },
+      data: { width: 40, height: 40 },
+    }))
+    const target: Node = {
+      id: 'target',
+      type: 'text',
+      position: { x: 51, y: 50 },
+      data: { width: 40, height: 40 },
+    }
+    const reactFlowInstance = {
+      current: {
+        getViewport: () => ({ x: 0, y: 0, zoom: 1 }),
+        getNodes: () => [],
+      } as unknown as ReactFlowInstance,
+    }
+    const { result } = renderHook(() => useCanvasDrag({
+      reactFlowInstance,
+      spatialIndexRef: { current: createCanvasSpatialIndex([target]) },
+      setEdges: vi.fn(),
+      setNodes: vi.fn(),
+    }))
+
+    act(() => result.current.onNodeDrag({} as never, draggedNodes[0], draggedNodes))
+    expect(draggedNodes.map(node => node.position.x)).toEqual([49, 0, 100])
+
+    for (const node of draggedNodes) node.position.x -= 90
+    act(() => result.current.onNodeDrag({} as never, draggedNodes[0], draggedNodes))
+    expect(draggedNodes.map(node => node.position.x)).toEqual([-40, -89, 11])
+  })
+
   it('requests canvas-local related cards when a card drag starts', () => {
     const draggedNode = {
       id: 'dragged',
@@ -72,7 +150,7 @@ describe('useCanvasDrag spatial index reuse', () => {
     try {
       const { result } = renderHook(() => useCanvasDrag({
         reactFlowInstance: {
-          current: { getNodes: () => [draggedNode, relatedNode] } as unknown as ReactFlowInstance,
+          current: { getNodes: () => [draggedNode, relatedNode], getZoom: () => 1 } as unknown as ReactFlowInstance,
         },
         spatialIndexRef: { current: {} as CanvasSpatialIndex },
         setEdges: vi.fn(),
@@ -108,6 +186,7 @@ describe('useCanvasDrag spatial index reuse', () => {
     const reactFlowInstance = {
       current: {
         getViewport: () => ({ x: 0, y: 0, zoom: 1 }),
+        getZoom: () => 1,
         getNodes: () => [draggedNode, frameNode],
         getNode: (id: string) => (id === 'frame-1' ? frameNode : undefined),
       } as unknown as ReactFlowInstance,
@@ -148,6 +227,7 @@ describe('useCanvasDrag spatial index reuse', () => {
     const reactFlowInstance = {
       current: {
         getViewport: () => ({ x: 0, y: 0, zoom: 1 }),
+        getZoom: () => 1,
         getNodes,
         getNode: (id: string) => (id === 'frame-1' ? frameNode : undefined),
       } as unknown as ReactFlowInstance,

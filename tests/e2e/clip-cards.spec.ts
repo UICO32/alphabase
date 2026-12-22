@@ -68,13 +68,12 @@ test('clip creates a web card, switches shape, embeds and converts the same card
   await expect(page.locator('webview')).toHaveCount(0)
 
   const panel = page.locator('[data-right-panel-content]')
-  await expect(panel.getByRole('tab', { name: '阅读' })).toBeVisible()
-  await panel.getByRole('tab', { name: '网页' }).click()
+  await expect(panel.locator('.ProseMirror')).toBeEditable()
+  await panel.getByRole('button', { name: '查看原网页' }).click()
   await expect(panel.locator('webview')).toHaveCount(1)
-  await panel.getByRole('tab', { name: '编辑' }).click()
+  await panel.getByRole('button', { name: '返回正文' }).click()
   await expect(panel.locator('webview')).toHaveCount(0)
-  await expect(panel.locator('.ProseMirror')).toBeVisible()
-  await panel.getByRole('tab', { name: '阅读' }).click()
+  await expect(panel.locator('.ProseMirror')).toBeEditable()
   await expect(panel.getByText('正文内容').first()).toBeVisible()
   await expect.poll(async () => {
     return panel.locator('.bn-block-outer').first().evaluate(

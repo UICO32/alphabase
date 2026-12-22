@@ -1,0 +1,9 @@
+.library-note-composer-editor .bn-editor {
+  line-height: 22px;
+}
+
+.library-note-composer-editor [data-content-type='paragraph'] > .bn-inline-content {
+  min-height: 22px;
+  margin-block: 0;
+  line-height: 22px;
+}

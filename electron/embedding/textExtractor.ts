@@ -1,4 +1,5 @@
 import TurndownService from 'turndown'
+import { asRecord } from '../../src/content/projection'
 
 let turndown: TurndownService | null = null
 
@@ -78,29 +79,27 @@ function renderBlock(block: Record<string, unknown>): string {
   }
 }
 
-function inlineContentToHTML(content: Record<string, unknown> | undefined): string {
+function inlineContentToHTML(content: unknown): string {
   if (!content) return ''
-  // content can be a single inline item or an array of inline items
-  const items = Array.isArray(content) ? content as Record<string, unknown>[] : [content]
-  const parts = items.map(item => {
-    const styles = item.styles as string[] | undefined
-    const text = item.text as string | undefined
-    if (!text) return ''
-    let html = escapeHTML(text)
-    if (styles) {
-      for (const style of styles) {
-        switch (style) {
-          case 'bold': html = `<strong>${html}</strong>`; break
-          case 'italic': html = `<em>${html}</em>`; break
-          case 'underline': html = `<u>${html}</u>`; break
-          case 'strike': html = `<s>${html}</s>`; break
-          case 'code': html = `<code>${html}</code>`; break
-        }
-      }
+  if (typeof content === 'string') return escapeHTML(content)
+  if (Array.isArray(content)) return content.map(inlineContentToHTML).join('')
+  const item = asRecord(content)
+  if (!item) return ''
+  if (typeof item.text !== 'string') return inlineContentToHTML(item.content)
+
+  let html = escapeHTML(item.text)
+  const styleMap = asRecord(item.styles) ?? {}
+  const styles = Array.isArray(item.styles) ? item.styles : Object.keys(styleMap).filter(style => styleMap[style])
+  for (const style of styles) {
+    switch (style) {
+      case 'bold': html = `<strong>${html}</strong>`; break
+      case 'italic': html = `<em>${html}</em>`; break
+      case 'underline': html = `<u>${html}</u>`; break
+      case 'strike': html = `<s>${html}</s>`; break
+      case 'code': html = `<code>${html}</code>`; break
     }
-    return html
-  })
-  return parts.join('')
+  }
+  return html
 }
 
 function escapeHTML(str: string): string {
@@ -144,13 +143,15 @@ export function extractMarkdown(blocksJson: string): string {
 
 /**
  * Extract text from card content for vectorization.
- * Truncates long text (jina v5 max 8192 tokens, conservatively truncate to ~6000 chars)
+ * 卡片级向量只取开头部分；tiny-embed-27m 上限 512 tokens，取 500 字符保证不超限。
  */
 export function extractEmbeddingText(blocksJson: string, title = ''): string {
   const parts = [title.trim(), extractMarkdown(blocksJson)].filter(Boolean)
   const text = parts.join('\n\n')
-  if (text.length > 6000) {
-    return text.slice(0, 6000)
+  if (text.length > 500) {
+    return text.slice(0, 500)
   }
   return text
 }
+
+export { extractEmbeddingPassages, type EmbeddingPassage } from '../../src/content/projection'

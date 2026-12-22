@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { getCardFill, getCardStroke, getCardTextColor, getCardMutedTextColor } from './cardStyles'
+import { getCardFill, getCardStroke, getCardTextColor } from './cardStyles'
 import { CARD_COLORS, type CardColor } from '../../../types/card'
 
 describe('getCardFill', () => {
@@ -59,22 +59,5 @@ describe('getCardTextColor', () => {
 
   it('undefined 应默认白色', () => {
     expect(getCardTextColor(undefined, false)).toBe(CARD_COLORS.white.textLight)
-  })
-})
-
-describe('getCardMutedTextColor', () => {
-  it('white/undefined 亮模式应返回 mutedLight', () => {
-    expect(getCardMutedTextColor('white', false)).toBe(CARD_COLORS.white.mutedLight)
-    expect(getCardMutedTextColor(undefined, false)).toBe(CARD_COLORS.white.mutedLight)
-  })
-
-  it('white/undefined 暗模式应返回 mutedDark', () => {
-    expect(getCardMutedTextColor('white', true)).toBe(CARD_COLORS.white.mutedDark)
-    expect(getCardMutedTextColor(undefined, true)).toBe(CARD_COLORS.white.mutedDark)
-  })
-
-  it('非白色应返回对应 muted 字段', () => {
-    expect(getCardMutedTextColor('red', false)).toBe(CARD_COLORS.red.mutedLight)
-    expect(getCardMutedTextColor('red', true)).toBe(CARD_COLORS.red.mutedDark)
   })
 })

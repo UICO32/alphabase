@@ -7,6 +7,7 @@ delete process.env.ELECTRON_RUN_AS_NODE
 
 import { app, BrowserWindow, ipcMain, dialog, protocol, shell } from 'electron'
 import { startupLog } from './startupLog'
+import { attachDiagnostics } from './diagnostics'
 import { join, dirname, isAbsolute, relative, resolve } from 'path'
 import { getRegisteredWorkspacePaths, isPathWithinWorkspace, isRegisteredWorkspaceRoot, registerWorkspacePath } from './workspacePaths'
 import { isAllowedMainFrameNavigation, isAllowedWebviewUrl } from './navigationSecurity'
@@ -16,10 +17,11 @@ import { dirname as pathDirname } from 'path'
 import { createMenu } from './menu'
 import { registerClipperHandlers } from './clipper/handler'
 import { registerEmbeddingIPC, disposeEmbeddingService } from './embedding'
-import { protectModel } from './embedding/modelFiles'
 import { repairWorkspace } from './workspaceRepair'
 import { inspectWorkspaceSummary } from './workspaceSummary'
 import { registerAISummaryIPC } from './ai'
+import { registerMarkdownImportIPC } from './mdImport'
+import { recognizeMedia } from './ocr'
 import { createTray, setIsQuitting, getIsQuitting, destroyTray } from './tray'
 import { auditWorkspaceEvent } from './workspaceAuditLog'
 import { storeWorkspaceMedia, storeWorkspaceMediaFromPath, type StoreWorkspaceMediaInput, type StoreWorkspaceMediaPathInput } from './mediaStore'
@@ -193,6 +195,7 @@ function createWindow() {
   }
 
   mainWindow = new BrowserWindow(winOptions)
+  attachDiagnostics(mainWindow)
 
   createMenu(mainWindow)
   registerClipperHandlers()
@@ -350,6 +353,12 @@ if (gotSingleInstanceLock) {
   setTimeout(() => {
     registerEmbeddingIPC()
     registerAISummaryIPC()
+    registerMarkdownImportIPC({ assertMainWindowSender, assertWorkspaceRoot })
+    ipcMain.handle('ocr:recognize', (event, workspacePath: string, media: string) => {
+      assertMainWindowSender(event)
+      assertWorkspaceRoot(workspacePath)
+      return recognizeMedia(workspacePath, media)
+    })
   }, 0)
   })
 }
@@ -628,8 +637,6 @@ ipcMain.handle('backup:repair', async (event, workspacePath: string) => {
   assertMainWindowSender(event)
   assertWorkspaceRoot(workspacePath)
   return withBackupLock(async () => {
-    const model = await protectModel(app.getPath('userData'), workspacePath, true)
-      .catch((error: Error) => ({ restored: 0, missing: 3, error: error.message }))
     const result = await repairWorkspace(workspacePath)
     const failed = result.unresolved.length > 0
     // 只在确有事可说时才报数字，避免“修复 0 项”这类没有信息量的提示。
@@ -637,9 +644,6 @@ ipcMain.handle('backup:repair', async (event, workspacePath: string) => {
     if (result.restored > 0) notes.push(`已补回 ${result.restored} 个文件`)
     if (result.originals) notes.push(`损坏的原件保留在 ${result.originals}`)
     if (failed) notes.push(`仍有 ${result.unresolved.length} 项缺少可用副本：${result.unresolved.slice(0, 3).join('、')}`)
-    if (model.restored > 0) notes.push(`补回 ${model.restored} 个模型文件`)
-    if ('error' in model) notes.push(`模型校验失败：${model.error}`)
-    else if (model.missing) notes.push('未找到完整的可信模型副本，请检查向量化设置')
     const message = failed ? notes.join('。') : (notes.join('。') || '工作区文件完整，无需修复')
     return { success: !failed, message, error: failed ? message : undefined }
   })
@@ -649,7 +653,6 @@ ipcMain.handle('backup:createAutomatic', async (event, workspacePath: string) =>
   assertMainWindowSender(event)
   assertWorkspaceRoot(workspacePath)
   return withBackupLock(async () => {
-    await protectModel(app.getPath('userData'), workspacePath).catch(error => console.warn('[backup] 模型副本失败', error))
     return createAutomaticBackup(workspacePath)
   })
 })
@@ -688,26 +691,16 @@ ipcMain.handle('backup:inspectResidue', async (event, workspacePath: string) => 
   return residues
 })
 
-async function includeModel(result: Awaited<ReturnType<typeof exportCurrentWorkspace>>) {
-  if (!result.success || !result.path) return result
-  try {
-    const { missing } = await protectModel(app.getPath('userData'), result.path, true)
-    return { ...result, message: missing ? '未包含完整模型，请检查向量化设置' : '已包含模型副本' }
-  } catch (error) {
-    return { ...result, message: `模型副本导出失败：${String(error)}` }
-  }
-}
-
 ipcMain.handle('backup:exportCurrent', async (event, workspacePath: string) => {
   assertMainWindowSender(event)
   assertWorkspaceRoot(workspacePath)
-  return withBackupLock(async () => includeModel(await exportCurrentWorkspace(workspacePath, app.getPath('downloads'))))
+  return withBackupLock(() => exportCurrentWorkspace(workspacePath, app.getPath('downloads')))
 })
 
 ipcMain.handle('backup:exportRecent', async (event, workspacePath: string, timestamp: string) => {
   assertMainWindowSender(event)
   assertWorkspaceRoot(workspacePath)
-  return withBackupLock(async () => includeModel(await exportExistingBackup(recentBackupPath(workspacePath, timestamp), app.getPath('downloads'))))
+  return withBackupLock(() => exportExistingBackup(recentBackupPath(workspacePath, timestamp), app.getPath('downloads')))
 })
 
 ipcMain.handle('backup:restoreExternal', async (event, workspacePath: string, sourcePath: string) => {
@@ -723,8 +716,6 @@ ipcMain.handle('backup:restoreExternal', async (event, workspacePath: string, so
   const result = await withBackupLock(async () => {
     const restored = await restoreBackup(workspacePath, sourcePath)
     if (!restored.success) return restored
-    const model = await protectModel(app.getPath('userData'), sourcePath, 'import').catch(() => null)
-    if (!model || model.missing) return { ...restored, message: '工作区已恢复，模型缺失或无法核验，请检查向量化设置' }
     return restored
   })
   auditWorkspaceEvent({
@@ -854,7 +845,13 @@ function signFlomoParams(params: Record<string, string>): string {
   return Md5.hashStr(str + FLOMO_SIGN_KEY) as string
 }
 
-ipcMain.handle('flomo:login', async (_event, { email, password }: { email: string; password: string }) => {
+function assertFlomoAvailable(event: Electron.IpcMainInvokeEvent) {
+  assertMainWindowSender(event)
+  if (!isDev) throw new Error('当前版本未开放 flomo 同步')
+}
+
+ipcMain.handle('flomo:login', async (event, { email, password }: { email: string; password: string }) => {
+  assertFlomoAvailable(event)
   const ts = String(Math.floor(Date.now() / 1000))
   const params: Record<string, string> = {
     api_key: 'flomo_web',
@@ -878,7 +875,8 @@ ipcMain.handle('flomo:login', async (_event, { email, password }: { email: strin
   return { accessToken: data.data.access_token }
 })
 
-ipcMain.handle('flomo:fetchMemos', async (_event, { accessToken, lastSyncTime }: { accessToken: string; lastSyncTime?: string }) => {
+ipcMain.handle('flomo:fetchMemos', async (event, { accessToken, lastSyncTime }: { accessToken: string; lastSyncTime?: string }) => {
+  assertFlomoAvailable(event)
   const allMemos: any[] = []
   let latestSlug = ''
   let latestUpdatedAt = ''
@@ -921,7 +919,6 @@ ipcMain.handle('flomo:fetchMemos', async (_event, { accessToken, lastSyncTime }:
     try {
       data = JSON.parse(text)
     } catch {
-      console.error(`[flomo] fetchMemos response: ${text.slice(0, 500)}`)
       throw new Error('flomo API 返回非 JSON 数据')
     }
 
@@ -943,7 +940,7 @@ ipcMain.handle('flomo:fetchMemos', async (_event, { accessToken, lastSyncTime }:
 })
 
 ipcMain.handle('flomo:downloadImg', async (event, { url, destPath }: { url: string; destPath: string }) => {
-  assertMainWindowSender(event)
+  assertFlomoAvailable(event)
   if (!isPathWithinWorkspace(destPath)) return { success: false, error: 'Destination path outside workspace' }
   try {
     const resp = await fetch(url)

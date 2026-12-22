@@ -5,8 +5,41 @@ delete process.env.ELECTRON_RUN_AS_NODE
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
+// Only aggregate timings and counts. Never forward the input, DOM or error message.
+if (process.isMainFrame) {
+  let inputs = 0, inputDelay = 0, tasks = 0, longest = 0, errors = 0
+  let previous = performance.now()
+  window.addEventListener('beforeinput', event => {
+    if (!event.isTrusted) return
+    inputs++
+    inputDelay = Math.max(inputDelay, performance.now() - event.timeStamp)
+  }, true)
+  window.addEventListener('error', () => { errors++ })
+  window.addEventListener('unhandledrejection', () => { errors++ })
+  if (PerformanceObserver.supportedEntryTypes.includes('longtask')) {
+    new PerformanceObserver(list => {
+      for (const entry of list.getEntries()) {
+        tasks++
+        longest = Math.max(longest, entry.duration)
+      }
+    }).observe({ type: 'longtask' })
+  }
+  setInterval(() => {
+    const now = performance.now()
+    ipcRenderer.send('diagnostics:heartbeat', inputs, Math.round(inputDelay), tasks,
+      Math.round(longest), Math.max(0, Math.round(now - previous - 1000)), errors)
+    previous = now
+    inputs = inputDelay = tasks = longest = errors = 0
+  }, 1000)
+}
+import { markdownImport } from './mdImport/preload'
+
 contextBridge.exposeInMainWorld('electronAPI', {
   isMac: process.platform === 'darwin',
+  markdownImport,
+  ocr: {
+    recognize: (workspacePath: string, media: string) => ipcRenderer.invoke('ocr:recognize', workspacePath, media),
+  },
   fs: {
     readFile: (path: string) => ipcRenderer.invoke('fs:readFile', path),
     writeFile: (path: string, data: Uint8Array | string) => ipcRenderer.invoke('fs:writeFile', path, data),
@@ -22,6 +55,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   media: {
     store: (workspacePath: string, input: { bytes: Uint8Array; mimeType: string; name: string }) =>
       ipcRenderer.invoke('media:store', workspacePath, input),
+    storeAttachment: (workspacePath: string, input: { bytes: Uint8Array; mimeType: string; name: string }) =>
+      ipcRenderer.invoke('media:store', workspacePath, { ...input, attachment: true }),
     storeFile: (workspacePath: string, file: File) => {
       const sourcePath = webUtils.getPathForFile(file)
       if (!sourcePath) return Promise.resolve(null)
@@ -67,9 +102,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     downloadImg: (url: string, destPath: string) => ipcRenderer.invoke('flomo:downloadImg', { url, destPath }),
   },
   embedding: {
+    suggestTags: (workspacePath: string, ids: string[], tags: Record<string, string[]>) =>
+      ipcRenderer.invoke('embedding:suggestTags', workspacePath, ids, tags),
     init: (workspacePath: string) => ipcRenderer.invoke('embedding:init', workspacePath),
     retryInit: () => ipcRenderer.invoke('embedding:retryInit'),
     indexAll: () => ipcRenderer.invoke('embedding:indexAll'),
+    indexCards: (path: string, ids: string[]) => ipcRenderer.invoke('embedding:indexCards', path, ids),
     indexCard: (cardId: string) => ipcRenderer.invoke('embedding:indexCard', cardId),
     removeVector: (cardId: string) => ipcRenderer.invoke('embedding:removeVector', cardId),
     cluster: (minClusterSize?: number) => ipcRenderer.invoke('embedding:cluster', minClusterSize),
@@ -79,9 +117,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getStatus: () => ipcRenderer.invoke('embedding:getStatus'),
     checkModel: () => ipcRenderer.invoke('embedding:checkModel'),
     setThreshold: (value: number) => ipcRenderer.invoke('embedding:setThreshold', { value }),
-    downloadModel: () => ipcRenderer.invoke('embedding:downloadModel'),
-    cancelDownload: () => ipcRenderer.invoke('embedding:cancelDownload'),
-    getDownloadConfig: () => ipcRenderer.invoke('embedding:getDownloadConfig'),
     onProgress: (callback: (data: any) => void) => {
       const handler = (_e: any, data: any) => callback(data)
       ipcRenderer.on('embedding:progress', handler)
@@ -96,21 +131,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       const handler = (_e: any, data: any) => callback(data)
       ipcRenderer.on('embedding:error', handler)
       return () => ipcRenderer.removeListener('embedding:error', handler as any)
-    },
-    onDownloadProgress: (callback: (data: { progress: number; currentFile: string }) => void) => {
-      const handler = (_e: any, data: any) => callback(data)
-      ipcRenderer.on('embedding:download-progress', handler)
-      return () => ipcRenderer.removeListener('embedding:download-progress', handler as any)
-    },
-    onDownloadComplete: (callback: (data: { success: boolean }) => void) => {
-      const handler = (_e: any, data: any) => callback(data)
-      ipcRenderer.on('embedding:download-complete', handler)
-      return () => ipcRenderer.removeListener('embedding:download-complete', handler as any)
-    },
-    onDownloadError: (callback: (data: { message: string; cancelled?: boolean }) => void) => {
-      const handler = (_e: any, data: any) => callback(data)
-      ipcRenderer.on('embedding:download-error', handler)
-      return () => ipcRenderer.removeListener('embedding:download-error', handler as any)
     },
   },
   ai: {
@@ -146,6 +166,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   app: {
     getVersion: () => ipcRenderer.invoke('app:getVersion'),
+    exportDiagnostics: (source: 'recent' | 'incident', filter: 'stalls' | 'all') =>
+      ipcRenderer.invoke('diagnostics:export', source, filter),
     readChangelog: () => ipcRenderer.invoke('app:readChangelog'),
   },
   workspace: {

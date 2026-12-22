@@ -24,6 +24,21 @@ describe('workspace media store', () => {
     expect(getContentAssetId(bytes)).toHaveLength(64)
   })
 
+  it('keeps PDF and generic downloads in workspace media without image variants', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'abase-media-'))
+    roots.push(root)
+    const bytes = new Uint8Array([1, 2, 3])
+    const pdf = await storeWorkspaceMedia(root, { bytes, mimeType: '', name: 'notes.PDF', attachment: true })
+    const download = await storeWorkspaceMedia(root, { bytes, mimeType: 'text/html', name: 'notes.html', attachment: true })
+    const duplicate = await storeWorkspaceMedia(root, { bytes, mimeType: 'text/plain', name: 'notes.txt', attachment: true })
+    expect(pdf).toMatchObject({ kind: 'file', mimeType: 'application/pdf', variants: [] })
+    expect(pdf.url).toMatch(/\.pdf$/)
+    expect(download).toMatchObject({ kind: 'file', mimeType: 'application/octet-stream', variants: [] })
+    expect(download.url).toMatch(/\.bin$/)
+    expect(duplicate.url).toBe(download.url)
+    expect(await readdir(join(root, 'media'))).toHaveLength(2)
+  })
+
   it('preserves the original and creates bounded image variants', async () => {
     const root = await mkdtemp(join(tmpdir(), 'abase-media-'))
     roots.push(root)

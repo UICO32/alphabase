@@ -52,6 +52,34 @@ describe('WorkspaceSyncEngine', () => {
     await engine.stop()
   })
 
+  it('cleans up a new board after a manifest write fails and persists it on retry', async () => {
+    const path = '/test-workspace/boards'
+    const files = new Map<string, string>()
+    mockExists.mockImplementation(async file => files.has(file))
+    mockWriteFile.mockImplementation(async (file, content) => { files.set(file, content) })
+    mockDeleteFile.mockImplementation(async file => { files.delete(file) })
+    let failManifest = true
+    mockRename.mockImplementation(async (from, to) => {
+      if (failManifest && to === `${path}/_manifest.json`) throw new Error('manifest write failed')
+      files.set(to, files.get(from)!)
+      files.delete(from)
+    })
+    const snapshot = { version: 2 as const, nodes: [], edges: [], viewport: { x: 60, y: 60, zoom: 1 } }
+    const board = { id: 'selected', name: '新画布', createdAt: 1, updatedAt: 1 }
+    const getManifest = () => ({ boards: [board] })
+
+    await expect(engine.persistNewBoard(board.id, snapshot, getManifest)).rejects.toThrow('manifest write failed')
+    expect(files.size).toBe(0)
+    await engine.flushAll()
+    expect(files.size).toBe(0)
+
+    failManifest = false
+    await engine.persistNewBoard(board.id, snapshot, getManifest)
+    expect(JSON.parse(files.get(`${path}/selected.json`)!)).toEqual(snapshot)
+    expect(JSON.parse(files.get(`${path}/_manifest.json`)!)).toEqual(getManifest())
+    expect(files.size).toBe(2)
+  })
+
   describe('scheduleWriteCard', () => {
     it('writes cards via tmp file rename for atomic writes', async () => {
       engine.scheduleWriteCard({

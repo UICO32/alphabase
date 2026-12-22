@@ -1,0 +1,43 @@
+.row-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--surface-card, white);
+  color: var(--fg-primary);
+  border: 1px solid var(--line-default);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px #10182818;
+  white-space: nowrap;
+}
+
+.row-tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 27px;
+  min-height: 27px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.row-tools button:hover:not(:disabled) {
+  background: #6381ae22;
+}
+
+.row-tools button:disabled {
+  opacity: .35;
+  cursor: default;
+}
+
+.row-tools .row-tools-grip {
+  cursor: grab;
+  touch-action: none;
+}
+
+.row-tools .row-tools-grip:active {
+  cursor: grabbing;
+}

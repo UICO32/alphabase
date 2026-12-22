@@ -4,19 +4,23 @@ import { cosineSimilarity } from './vectorMath'
 import { createHash } from 'node:crypto'
 import { join, basename } from 'path'
 import type { InferenceSession } from 'onnxruntime-node'
-import { extractEmbeddingText } from './textExtractor'
-import { JinaTokenizer } from './tokenizer'
+import { extractEmbeddingText, type EmbeddingPassage } from './textExtractor'
+import { imageAnchor, projectContent, splitPassages } from '../../src/content/projection'
+import { inferTagSuggestions } from './tagSuggestions'
+import { BertTokenizer } from './tokenizer'
 
 // --- Constants ---
-const TRUNCATED_DIMENSIONS = 256
+const EMBEDDING_DIMENSIONS = 512
 const DEFAULT_THRESHOLD = 0.45
 const VECTORS_DIR_NAME = '.vectors'
-const MODEL_FILENAME = 'model_q4f16.onnx'
-const MODEL_DATA_FILENAME = 'model_q4f16.onnx_data'
-const TOKENIZER_FILENAME = 'tokenizer.json'
-const MAX_SEQ_LENGTH = 8192
-export const CURRENT_INDEX_VERSION = 3
-export const CURRENT_MODEL_VERSION = 'jina-embeddings-v5-text-nano-retrieval-q4f16-256'
+const MODEL_FILENAME = 'model.onnx'
+const TOKENIZER_FILENAME = 'vocab.txt'
+const MAX_SEQ_LENGTH = 512
+const PASSAGE_BATCH_SIZE = 4
+const MAX_PASSAGE_MATCHES = 3
+const PARAGRAPH_INDEX_VERSION = 1
+export const CURRENT_INDEX_VERSION = 4
+export const CURRENT_MODEL_VERSION = 'tiny-embed-27m-int8-512'
 
 // --- Error codes ---
 export const EMBEDDING_ERRORS = {
@@ -37,6 +41,7 @@ export interface SearchResult {
   cardId: string
   score: number
   modality: string
+  matches?: Array<EmbeddingPassage & { score: number }>
 }
 
 export interface IndexProgress {
@@ -76,20 +81,53 @@ export interface VectorDoc {
   contentHash: string
 }
 
-interface VectorStore {
+interface IndexStore<T> {
   indexVersion: number
   modelVersion: string
   dimensions: number
-  docs: Record<string, VectorDoc>
+  docs: Record<string, T>
 }
 
-function createEmptyStore(): VectorStore {
+interface ParagraphVector extends EmbeddingPassage {
+  contentHash: string
+  vector: number[]
+}
+
+interface CardReconciliation extends IndexCardResult {
+  cardEncoded: boolean
+  cardRemoved: boolean
+}
+
+function createEmptyStore<T>(indexVersion: number): IndexStore<T> {
   return {
-    indexVersion: CURRENT_INDEX_VERSION,
+    indexVersion,
     modelVersion: CURRENT_MODEL_VERSION,
-    dimensions: TRUNCATED_DIMENSIONS,
+    dimensions: EMBEDDING_DIMENSIONS,
     docs: {},
   }
+}
+
+function loadIndex<T>(path: string, version: number): IndexStore<T> {
+  if (existsSync(path)) {
+    try {
+      const parsed = JSON.parse(readFileSync(path, 'utf-8')) as Partial<IndexStore<T>>
+      if (parsed.indexVersion === version
+        && parsed.modelVersion === CURRENT_MODEL_VERSION
+        && parsed.dimensions === EMBEDDING_DIMENSIONS
+        && parsed.docs && typeof parsed.docs === 'object' && !Array.isArray(parsed.docs)) {
+        return parsed as IndexStore<T>
+      }
+    } catch {
+      // The index can be rebuilt from the cards.
+    }
+  }
+  return createEmptyStore<T>(version)
+}
+
+function saveIndex(path: string, store: IndexStore<unknown>): void {
+  const tempPath = `${path}.tmp`
+  writeFileSync(tempPath, JSON.stringify(store), 'utf-8')
+  renameSync(tempPath, path)
 }
 
 function contentHash(text: string): string {
@@ -112,10 +150,20 @@ export interface ClusterResult {
 }
 
 export class EmbeddingService {
+  suggestTags(workspacePath: string, ids: string[], tags: Record<string, string[]>) {
+    if (this.cardsDir !== join(workspacePath, 'cards')) return {}
+    return inferTagSuggestions(this.store.docs, ids, tags)
+  }
+
   private session: InferenceSession | null = null
   private runtime: typeof import('onnxruntime-node') | null = null
-  private tokenizer: JinaTokenizer | null = null
-  private store: VectorStore = createEmptyStore()
+  private tokenizer: BertTokenizer | null = null
+  private store = createEmptyStore<VectorDoc>(CURRENT_INDEX_VERSION)
+  private paragraphStore = createEmptyStore<ParagraphVector[]>(PARAGRAPH_INDEX_VERSION)
+  private storeDirty = false
+  private paragraphStoreDirty = false
+  private pendingCards = new Map<string, symbol>()
+  private passageBatchSize = PASSAGE_BATCH_SIZE
   modelLoaded: boolean = false
   private storePath: string = ''
   private vectorsDir: string = ''
@@ -128,6 +176,8 @@ export class EmbeddingService {
 
   async init(workspacePath: string, modelDir?: string): Promise<{ modelLoaded: boolean; storeLoaded: boolean; docCount: number; totalCards: number }> {
     this.stopCluster()
+    this.resetIndexing()
+    this.passageBatchSize = PASSAGE_BATCH_SIZE
     this.initializationError = null
     this.cardsDir = join(workspacePath, 'cards')
     this.vectorsDir = join(workspacePath, VECTORS_DIR_NAME)
@@ -141,7 +191,10 @@ export class EmbeddingService {
     let storeLoaded = false
     let docCount = 0
     try {
-      this.loadStore()
+      this.store = loadIndex<VectorDoc>(this.storePath, CURRENT_INDEX_VERSION)
+      this.paragraphStore = loadIndex<ParagraphVector[]>(this.paragraphStorePath, PARAGRAPH_INDEX_VERSION)
+      this.storeDirty = false
+      this.paragraphStoreDirty = false
       storeLoaded = true
       docCount = Object.keys(this.store.docs).length
     } catch {
@@ -187,7 +240,7 @@ export class EmbeddingService {
     }
 
     try {
-      this.tokenizer = new JinaTokenizer(tokenizerPath)
+      this.tokenizer = new BertTokenizer(tokenizerPath, MAX_SEQ_LENGTH)
     } catch (err) {
       this.tokenizer = null
       throw errorWithCause(
@@ -196,47 +249,37 @@ export class EmbeddingService {
       )
     }
 
-    const providers: string[] = ['dml', 'cpu']
     try {
       this.session = await runtime.InferenceSession.create(modelPath, {
-        executionProviders: providers,
+        executionProviders: ['cpu'],
       })
-    } catch {
-      try {
-        this.session = await runtime.InferenceSession.create(modelPath, {
-          executionProviders: ['cpu'],
-        })
-      } catch (err) {
-        this.session = null
-        throw errorWithCause(`${EMBEDDING_ERRORS.INIT_FAILED}: ${(err as Error).message}`, err)
+    } catch (err) {
+      this.session = null
+      throw errorWithCause(`${EMBEDDING_ERRORS.INIT_FAILED}: ${(err as Error).message}`, err)
+    }
+  }
+
+  private get paragraphStorePath(): string {
+    return join(this.vectorsDir, 'paragraphs.json')
+  }
+
+  private saveChanges(): void {
+    try {
+      if (this.paragraphStoreDirty) {
+        saveIndex(this.paragraphStorePath, this.paragraphStore)
+        this.paragraphStoreDirty = false
+      }
+    } finally {
+      if (this.storeDirty) {
+        saveIndex(this.storePath, this.store)
+        this.storeDirty = false
       }
     }
   }
 
-  private loadStore(): void {
-    if (existsSync(this.storePath)) {
-      try {
-        const raw = readFileSync(this.storePath, 'utf-8')
-        const parsed = JSON.parse(raw) as Partial<VectorStore>
-        const compatible = parsed.indexVersion === CURRENT_INDEX_VERSION
-          && parsed.modelVersion === CURRENT_MODEL_VERSION
-          && parsed.dimensions === TRUNCATED_DIMENSIONS
-          && parsed.docs
-          && typeof parsed.docs === 'object'
-        this.store = compatible ? parsed as VectorStore : createEmptyStore()
-      } catch {
-        this.store = createEmptyStore()
-      }
-    } else {
-      this.store = createEmptyStore()
-    }
-  }
-
-  private saveStore(): void {
-    this.vectorRevision++
-    const tempPath = `${this.storePath}.tmp`
-    writeFileSync(tempPath, JSON.stringify(this.store), 'utf-8')
-    renameSync(tempPath, this.storePath)
+  private listCardIds(): string[] {
+    if (!existsSync(this.cardsDir)) return []
+    return readdirSync(this.cardsDir).filter(file => file.endsWith('.json')).map(file => basename(file, '.json'))
   }
 
   async indexAll(
@@ -246,91 +289,46 @@ export class EmbeddingService {
     if (!this.session || !this.tokenizer) throw new Error(EMBEDDING_ERRORS.NOT_INITIALIZED)
 
     this.isIndexing = true
-    this.abortController = new AbortController()
+    const controller = new AbortController()
+    this.abortController = controller
+    const store = this.store
 
     try {
-      if (!existsSync(this.cardsDir)) {
-        return { totalCards: 0, indexedCount: 0, newIndexed: 0, skipped: 0, empty: 0, failed: 0, removed: 0 }
-      }
-
-      const cardFiles = readdirSync(this.cardsDir).filter(f => f.endsWith('.json'))
-      const totalCards = cardFiles.length
+      const cardIds = this.listCardIds()
+      const totalCards = cardIds.length
       let newIndexed = 0
       let skipped = 0
       let empty = 0
       let failed = 0
       let removed = 0
-      let storeChanged = false
 
-      for (let i = 0; i < cardFiles.length; i++) {
-        if (this.abortController.signal.aborted) break
-
-        const filename = cardFiles[i]
-        const cardId = basename(filename, '.json')
-        const filePath = join(this.cardsDir, filename)
-
-        const legacyId = `card_${cardId}`
-        const legacyDoc = this.store.docs[legacyId]
-        if (!this.store.docs[cardId] && legacyDoc) {
-          this.store.docs[cardId] = { ...legacyDoc, id: cardId }
-          delete this.store.docs[legacyId]
-          storeChanged = true
-        }
+      for (let i = 0; i < cardIds.length && !controller.signal.aborted; i++) {
+        const cardId = cardIds[i]
+        const hadCard = this.getCardVector(cardId) !== undefined
         try {
-          const raw = readFileSync(filePath, 'utf-8')
-          const card = JSON.parse(raw)
-          const text = extractEmbeddingText(card.content ?? '', card.title ?? card.name ?? '')
-          if (!text.trim()) {
-            empty++
-            if (this.removeStoredVector(cardId)) {
-              removed++
-              storeChanged = true
-            }
-            onProgress?.(i + 1, totalCards)
-            continue
-          }
-
-          const hash = contentHash(text)
-          if (this.store.docs[cardId]?.contentHash === hash) {
-            skipped++
-            onProgress?.(i + 1, totalCards)
-            continue
-          }
-
-          const vector = await this.encodeText(text)
-          this.store.docs[cardId] = {
-            id: cardId,
-            vector,
-            fields: { title: card.title ?? card.name ?? '' },
-            contentHash: hash,
-          }
-          newIndexed++
-          storeChanged = true
+          const result = this.pendingCards.has(cardId) ? undefined : await this.reconcileCard(cardId, controller.signal)
+          if (result?.cardRemoved) removed++
+          if (result?.reason === 'empty') empty++
+          else if (result?.cardEncoded) newIndexed++
+          else if (result?.indexed) skipped++
         } catch (error) {
           failed++
-          if (this.removeStoredVector(cardId)) {
-            removed++
-            storeChanged = true
-          }
+          if (hadCard && !this.getCardVector(cardId)) removed++
           console.warn(`[embedding/indexAll] failed to index ${cardId}:`, error)
         }
-
-        onProgress?.(i + 1, totalCards)
+        if (!controller.signal.aborted) onProgress?.(i + 1, totalCards)
       }
 
-      // Clean up vectors for deleted cards
-      const currentCardIds = new Set(cardFiles.map(f => basename(f, '.json')))
-      const staleRemoved = this.cleanStaleVectors(currentCardIds)
-      removed += staleRemoved
-      storeChanged = storeChanged || staleRemoved > 0
-
-      if (storeChanged) {
-        this.saveStore()
+      if (this.abortController === controller) {
+        if (!controller.signal.aborted) {
+          removed += this.cleanStaleVectors(new Set(this.listCardIds()))
+        }
+        this.saveChanges()
       }
 
       return {
         totalCards,
-        indexedCount: Object.keys(this.store.docs).length,
+        indexedCount: Object.keys(store.docs).length,
         newIndexed,
         skipped,
         empty,
@@ -338,78 +336,194 @@ export class EmbeddingService {
         removed,
       }
     } finally {
-      this.isIndexing = false
-      this.abortController = null
+      if (this.abortController === controller) {
+        this.isIndexing = false
+        this.abortController = null
+      }
+    }
+  }
+
+  async indexCards(path: string, ids: string[]) {
+    if (this.cardsDir !== join(path, 'cards') || !this.session || !this.tokenizer) {
+      throw new Error(EMBEDDING_ERRORS.NOT_INITIALIZED)
+    }
+    const store = this.store
+    const results: Array<{ success: boolean; changed?: boolean; error?: string }> = []
+    try {
+      for (const id of ids) {
+        if (store !== this.store) throw new Error('Workspace changed')
+        try {
+          const result = await this.reconcileCard(id)
+          results.push({ success: true, changed: result?.changed })
+        } catch (error) {
+          results.push({ success: false, error: String(error) })
+        }
+      }
+      return results
+    } finally {
+      if (store === this.store && this.session) this.saveChanges()
     }
   }
 
   async indexCard(cardId: string): Promise<IndexCardResult> {
     if (!this.session || !this.tokenizer) throw new Error(EMBEDDING_ERRORS.NOT_INITIALIZED)
 
+    const store = this.store
+    try {
+      const result = await this.reconcileCard(cardId)
+      if (!result) return { indexed: store === this.store && !!this.getCardVector(cardId), changed: false }
+      const { indexed, changed, reason } = result
+      return { indexed, changed, ...(reason && { reason }) }
+    } finally {
+      if (store === this.store && this.session) this.saveChanges()
+    }
+  }
+
+  private getCardVector(cardId: string): VectorDoc | undefined {
+    return this.store.docs[cardId] ?? this.store.docs[`card_${cardId}`]
+  }
+
+  private async reconcileCard(cardId: string, signal?: AbortSignal): Promise<CardReconciliation | undefined> {
+    const ticket = Symbol()
+    this.pendingCards.set(cardId, ticket)
+    const isCurrent = () => this.pendingCards.get(cardId) === ticket && !signal?.aborted
     const filePath = join(this.cardsDir, `${cardId}.json`)
-    if (!existsSync(filePath)) {
-      const changed = this.removeStoredVector(cardId)
-      if (changed) {
-        this.saveStore()
+    let raw: string | undefined
+    let doc: VectorDoc | undefined
+    let cardEncoded = false
+
+    try {
+      if (!existsSync(filePath)) return this.setCardIndex(cardId, undefined, [], false, 'missing')
+
+      raw = readFileSync(filePath, 'utf-8')
+      const card = JSON.parse(raw)
+      const title = card.title ?? card.name ?? ''
+      const content = card.content ?? ''
+      const projection = projectContent(content)
+      const imageBlocks: EmbeddingPassage[] = []
+      if (projection.images.length) {
+        const { readCachedMedia } = await import('../ocr')
+        for (const media of new Set(projection.images.map(image => image.media))) {
+          const cached = await readCachedMedia(join(this.cardsDir, '..'), media)
+          if (!isCurrent()) return
+          const text = cached?.lines.map(line => line.text).join('\n').trim()
+          if (text) imageBlocks.push({ blockId: imageAnchor(media), text })
+        }
       }
-      return { indexed: false, changed, reason: 'missing' }
+      // Image text is independently addressable. Only image-only cards need it as a card vector.
+      const text = extractEmbeddingText(content, title) || imageBlocks.map(block => block.text).join('\n').slice(0, 500)
+      const hash = text ? contentHash(text) : ''
+      const old = this.getCardVector(cardId)
+      if (text) {
+        if (old?.contentHash === hash) {
+          doc = old
+        } else {
+          const vector = await this.encodeText(text)
+          if (!isCurrent()) return
+          doc = { id: cardId, vector, fields: { title }, contentHash: hash }
+          cardEncoded = true
+        }
+      }
+
+      const passages = await this.encodePassages(
+        splitPassages([...projection.blocks, ...imageBlocks]), this.paragraphStore.docs[cardId] ?? [], isCurrent,
+      )
+      if (!isCurrent() || !passages) return
+      if (!existsSync(filePath)) return this.setCardIndex(cardId, undefined, [], false, 'missing')
+      if (readFileSync(filePath, 'utf-8') !== raw) return
+      return this.setCardIndex(cardId, doc, passages, cardEncoded, doc ? undefined : 'empty')
+    } catch (error) {
+      if (!isCurrent()) return
+      // Keep a newer version if the file changed while encoding.
+      if (raw === undefined || !existsSync(filePath)) {
+        this.setCardIndex(cardId, undefined, [], false)
+      } else if (readFileSync(filePath, 'utf-8') === raw) {
+        this.setCardIndex(cardId, doc, [], cardEncoded)
+      }
+      throw error
+    } finally {
+      if (this.pendingCards.get(cardId) === ticket) this.pendingCards.delete(cardId)
+    }
+  }
+
+  private async encodePassages(
+    passages: EmbeddingPassage[], previous: ParagraphVector[], isCurrent: () => boolean,
+  ): Promise<ParagraphVector[] | undefined> {
+    const cached = new Map(previous.map(passage => [`${passage.blockId}:${passage.contentHash}`, passage]))
+    const added: ParagraphVector[] = []
+    const next = passages.map(passage => {
+      const hash = contentHash(passage.text)
+      const key = `${passage.blockId}:${hash}`
+      const reusable = cached.get(key)
+      if (reusable) return reusable
+      const pending = { ...passage, contentHash: hash, vector: [] }
+      cached.set(key, pending)
+      added.push(pending)
+      return pending
+    })
+    for (let offset = 0; offset < added.length;) {
+      const batch = added.slice(offset, offset + this.passageBatchSize)
+      try {
+        const vectors = await this.encodeBatch(batch.map(passage => passage.text))
+        if (!isCurrent()) return
+        batch.forEach((passage, i) => { passage.vector = vectors[i] })
+        offset += batch.length
+      } catch (error) {
+        if (!isCurrent()) return
+        if (batch.length === 1) throw error
+        this.passageBatchSize = 1
+      }
+    }
+    return next
+  }
+
+  private setCardIndex(
+    cardId: string, doc: VectorDoc | undefined, passages: ParagraphVector[], cardEncoded: boolean,
+    reason?: IndexCardResult['reason'],
+  ): CardReconciliation {
+    const legacyId = `card_${cardId}`
+    const cardChanged = doc !== this.store.docs[cardId] || !!this.store.docs[legacyId]
+    if (cardChanged) {
+      if (doc) this.store.docs[cardId] = doc.id === cardId ? doc : { ...doc, id: cardId }
+      else delete this.store.docs[cardId]
+      delete this.store.docs[legacyId]
+      this.storeDirty = true
+      this.vectorRevision++
     }
 
-    const raw = readFileSync(filePath, 'utf-8')
-    const card = JSON.parse(raw)
-    const text = extractEmbeddingText(card.content ?? '', card.title ?? card.name ?? '')
-    if (!text.trim()) {
-      const changed = this.removeStoredVector(cardId)
-      if (changed) this.saveStore()
-      return { indexed: false, changed, reason: 'empty' }
+    const oldPassages = this.paragraphStore.docs[cardId] ?? []
+    const passagesChanged = oldPassages.length !== passages.length
+      || passages.some((passage, i) => passage !== oldPassages[i])
+    if (passagesChanged) {
+      if (passages.length) this.paragraphStore.docs[cardId] = passages
+      else delete this.paragraphStore.docs[cardId]
+      this.paragraphStoreDirty = true
     }
 
-    const hash = contentHash(text)
-    if (this.store.docs[cardId]?.contentHash === hash) {
-      return { indexed: true, changed: false }
-    }
-
-    const vector = await this.encodeText(text)
-    this.store.docs[cardId] = {
-      id: cardId,
-      vector,
-      fields: { title: card.title ?? card.name ?? '' },
-      contentHash: hash,
-    }
-    delete this.store.docs[`card_${cardId}`]
-    this.saveStore()
-    return { indexed: true, changed: true }
+    return { indexed: !!doc, changed: cardChanged || passagesChanged, reason, cardEncoded, cardRemoved: !doc && cardChanged }
   }
 
   /**
-   * Remove a single card's vector from the store. Used when a card is
-   * deleted/soft-deleted in the UI so that 3D clustering doesn't keep
-   * rendering a ghost house for it. Persists immediately.
+   * Remove a deleted card from both indexes and prevent pending inference
+   * from writing it back.
    */
   removeVector(cardId: string): boolean {
-    const removed = this.removeStoredVector(cardId)
-    if (!removed) return false
-    this.saveStore()
-    return true
-  }
-
-  private removeStoredVector(cardId: string): boolean {
-    let removed = false
-    for (const id of [cardId, `card_${cardId}`]) {
-      if (!this.store.docs[id]) continue
-      delete this.store.docs[id]
-      removed = true
-    }
-    return removed
+    this.pendingCards.delete(cardId)
+    const { changed } = this.setCardIndex(cardId, undefined, [], false)
+    this.saveChanges()
+    return changed
   }
 
   private cleanStaleVectors(currentCardIds: Set<string>): number {
+    const indexedIds = new Set([
+      ...Object.keys(this.store.docs).map(id => id.replace(/^card_/, '')),
+      ...Object.keys(this.paragraphStore.docs),
+    ])
     let removed = 0
-    for (const docId of Object.keys(this.store.docs)) {
-      if (!currentCardIds.has(docId.replace(/^card_/, ''))) {
-        delete this.store.docs[docId]
-        removed++
-      }
+    for (const cardId of indexedIds) {
+      if (currentCardIds.has(cardId)) continue
+      this.pendingCards.delete(cardId)
+      if (this.setCardIndex(cardId, undefined, [], false).cardRemoved) removed++
     }
     return removed
   }
@@ -440,26 +554,54 @@ export class EmbeddingService {
       throw new Error(EMBEDDING_ERRORS.NOT_INITIALIZED)
     }
 
-    const vectors = await this.encodeBatch([query], true)
-    const queryVector = vectors[0]
+    const store = this.store
+    const [queryVector] = await this.encodeBatch([query])
+    if (store !== this.store || !this.session) return []
 
-    const scored = Object.values(this.store.docs)
-      .map(d => ({
-        cardId: d.id.replace('card_', ''),
-        score: cosineSimilarity(queryVector, d.vector),
-        modality: d.fields.modality,
-      }))
-      .filter(r => r.score >= this.threshold)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, topK)
+    const results = new Map<string, SearchResult>()
+    for (const doc of Object.values(store.docs)) {
+      const cardId = doc.id.replace(/^card_/, '')
+      const score = cosineSimilarity(queryVector, doc.vector)
+      if (score >= this.threshold && score > (results.get(cardId)?.score ?? -Infinity)) {
+        results.set(cardId, { cardId, score, modality: doc.fields.modality })
+      }
+    }
 
-    return scored
+    for (const [cardId, passages] of Object.entries(this.paragraphStore.docs)) {
+      const bestByBlock = new Map<string, NonNullable<SearchResult['matches']>[number]>()
+      for (const { blockId, text, vector } of passages) {
+        const score = cosineSimilarity(queryVector, vector)
+        if (score >= this.threshold && score > (bestByBlock.get(blockId)?.score ?? -Infinity)) {
+          bestByBlock.set(blockId, { blockId, text, score })
+        }
+      }
+      const matches = [...bestByBlock.values()].sort((a, b) => b.score - a.score).slice(0, MAX_PASSAGE_MATCHES)
+      if (!matches.length) continue
+
+      const card = results.get(cardId)
+      const doc = this.getCardVector(cardId)
+      results.set(cardId, {
+        cardId,
+        score: Math.max(card?.score ?? -Infinity, matches[0].score),
+        modality: doc ? doc.fields.modality : '',
+        matches,
+      })
+    }
+
+    return [...results.values()].sort((a, b) => b.score - a.score).slice(0, topK)
   }
 
   cancel(): void {
     if (this.abortController) {
       this.abortController.abort()
     }
+  }
+
+  private resetIndexing(): void {
+    this.cancel()
+    this.abortController = null
+    this.isIndexing = false
+    this.pendingCards.clear()
   }
 
   // --- Clustering ---
@@ -506,7 +648,7 @@ export class EmbeddingService {
 
   isModelAvailable(): boolean {
     if (!this.modelDir) return false
-    return [MODEL_FILENAME, MODEL_DATA_FILENAME, TOKENIZER_FILENAME]
+    return [MODEL_FILENAME, TOKENIZER_FILENAME]
       .every(filename => existsSync(join(this.modelDir, filename)))
   }
 
@@ -557,6 +699,7 @@ export class EmbeddingService {
 
   dispose(): void {
     this.stopCluster()
+    this.resetIndexing()
     if (this.session) {
       this.session.release()
       this.session = null
@@ -564,29 +707,23 @@ export class EmbeddingService {
     this.runtime = null
     this.tokenizer = null
     // Keep store in memory — it will be re-loaded from disk on next init()
-    this.isIndexing = false
-    this.abortController = null
   }
 
-  private async encodeText(text: string, isQuery: boolean = false): Promise<number[]> {
-    const vectors = await this.encodeBatch([text], isQuery)
+  private async encodeText(text: string): Promise<number[]> {
+    const vectors = await this.encodeBatch([text])
     return vectors[0]
   }
 
-  private async encodeBatch(texts: string[], isQuery: boolean = false): Promise<number[][]> {
+  private async encodeBatch(texts: string[]): Promise<number[][]> {
     if (!this.session || !this.tokenizer || !this.runtime) {
       throw new Error(EMBEDDING_ERRORS.NOT_INITIALIZED)
     }
 
-    // text-matching 模型需要前缀区分查询和文档
-    const prefix = isQuery ? 'Query: ' : 'Document: '
-    const prefixedTexts = texts.map(t => `${prefix}${t}`)
-
-    const encoded = prefixedTexts.map(t => {
+    const encoded = texts.map(t => {
       const e = this.tokenizer!.encode(t)
       return {
-        ids: e.ids.slice(0, MAX_SEQ_LENGTH),
-        mask: e.attentionMask.slice(0, MAX_SEQ_LENGTH),
+        ids: e.ids,
+        mask: e.attentionMask,
       }
     })
 
@@ -614,36 +751,22 @@ export class EmbeddingService {
       attention_mask: attentionMask,
     })
 
-    // text-matching 模型使用 last-token pooling，从 last_hidden_state 提取
-    const hiddenStateTensor = output['last_hidden_state']
-    if (!hiddenStateTensor) {
-      throw new Error('ONNX model did not produce last_hidden_state output')
+    // ONNX 图内已完成 mean pooling 与 L2 归一化，输出 [batch, 512]。
+    const embeddingTensor = output['sentence_embedding']
+    if (!embeddingTensor) {
+      throw new Error('ONNX model did not produce sentence_embedding output')
     }
 
-    const data = hiddenStateTensor.data as Float32Array
-    const outputDims = hiddenStateTensor.dims as number[]
-
-    // Output shape: [batchSize, seqLen, hiddenDim]
-    const seqLen = outputDims[1]
-    const hiddenDim = outputDims[2]
-
-    // 计算每个序列的实际长度（最后一个非 padding token 的位置）
-    const sequenceLengths: number[] = []
-    for (let i = 0; i < batchSize; i++) {
-      let length = 0
-      for (let j = 0; j < maxLen; j++) {
-        if (flatMask[i * maxLen + j] === BigInt(1)) {
-          length = j
-        }
-      }
-      sequenceLengths.push(length)
+    const data = embeddingTensor.data as Float32Array
+    const outputDims = embeddingTensor.dims as number[]
+    if (outputDims.length !== 2 || outputDims[0] !== batchSize || outputDims[1] !== EMBEDDING_DIMENSIONS) {
+      throw new Error(`Unexpected embedding shape: ${outputDims.join('x')}`)
     }
 
     const results: number[][] = []
     for (let i = 0; i < batchSize; i++) {
-      const lastTokenIdx = sequenceLengths[i]
-      const start = i * seqLen * hiddenDim + lastTokenIdx * hiddenDim
-      const fullVec = data.slice(start, start + TRUNCATED_DIMENSIONS)
+      const start = i * EMBEDDING_DIMENSIONS
+      const fullVec = data.slice(start, start + EMBEDDING_DIMENSIONS)
       results.push(l2Normalize(Array.from(fullVec)))
     }
 

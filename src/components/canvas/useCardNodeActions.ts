@@ -1,17 +1,14 @@
 import { useCallback } from 'react'
 import type { Edge, Node, ReactFlowInstance } from '@xyflow/react'
 import { useBoardStore } from '../../stores/boardStore'
+import { useViewStore } from '../../stores/viewStore'
 import { emit } from '../../stores/eventBus'
 import type { GlobalCard } from '../../stores/cardStore'
 import { getActiveSyncEngine } from '../../sync/syncEngineRef'
 import { serializeBoardData } from '../../sync/boardSnapshot'
 import { DEFAULT_BOARD_VIEWPORT, type BoardEdge, type BoardNode } from '../../utils/workspace/types'
-import {
-  COLLAPSED_CARD_HEIGHT,
-  DEFAULT_CARD_HEIGHT,
-  type CardColor,
-  type CardNodeData,
-} from '../../types/card'
+import type { CardColor, CardNodeData } from '../../types/card'
+import { fitCollapsedCard } from './utils/cardNodeSize'
 
 type SetNodes = ReactFlowInstance<Node, Edge>['setNodes']
 type SetEdges = ReactFlowInstance<Node, Edge>['setEdges']
@@ -21,7 +18,10 @@ type UpdateCard = (id: string, props: Partial<GlobalCard>) => void
 
 interface UseCardNodeActionsArgs {
   cardId: string
+  nodeId?: string
   isCollapsed: boolean
+  thoughtView?: 'light' | 'folded' | 'full'
+  snapshotNow?: () => void
   updateCard: UpdateCard
   setNodes: SetNodes
   setEdges: SetEdges
@@ -31,7 +31,10 @@ interface UseCardNodeActionsArgs {
 
 export function useCardNodeActions({
   cardId,
+  nodeId = cardId,
   isCollapsed,
+  thoughtView,
+  snapshotNow,
   updateCard,
   setNodes,
   setEdges,
@@ -39,28 +42,36 @@ export function useCardNodeActions({
   getEdges,
 }: UseCardNodeActionsArgs) {
   const handleToggleCollapse = useCallback(() => {
-    const newCollapsed = !isCollapsed
-    updateCard(cardId, { collapsed: newCollapsed })
+    const node = getNode(nodeId)
+    if (!node) return
+    const newCollapsed = !isCollapsed && thoughtView !== 'light'
+    const view = useViewStore.getState()
+    if (newCollapsed && view.canvasEditingCardId === cardId) {
+      emit('flush-card-editors', undefined)
+      view.closeCardEditor()
+    }
+    snapshotNow?.()
+    // 收起状态随画板节点保存，画布撤销不会改动同一张卡片在其他画板中的状态。
+    if (node.data.thought && !newCollapsed) updateCard(cardId, { boardOnly: undefined })
     setNodes((nds) =>
       nds.map((n) => {
-        if (n.id !== cardId) return n
+        if (n.id !== nodeId) return n
         if (newCollapsed) {
-          const prevHeight = n.height ?? n.measured?.height ?? DEFAULT_CARD_HEIGHT
-          return {
-            ...n,
-            data: { ...n.data, collapsed: true, prevHeight },
-            height: COLLAPSED_CARD_HEIGHT,
-          }
+          const compact = fitCollapsedCard(n)
+          return { ...compact, data: { ...compact.data, collapsed: true } }
         }
-        const prevHeight = (n.data as CardNodeData).prevHeight as number | undefined
+        const restored = n.data.collapsed ? fitCollapsedCard(n) : n
+        const data = restored.data as CardNodeData
+        const height = data.height ?? data.prevHeight ?? restored.height
         return {
-          ...n,
-          data: { ...n.data, collapsed: false },
-          height: prevHeight ?? DEFAULT_CARD_HEIGHT,
+          ...restored,
+          data: { ...data, collapsed: false, height, ...(data.thought ? { thought: 'open' } : {}) },
+          width: data.width ?? restored.width,
+          height,
         }
       }),
     )
-  }, [cardId, isCollapsed, updateCard, setNodes])
+  }, [cardId, nodeId, isCollapsed, thoughtView, snapshotNow, updateCard, setNodes, getNode])
 
   const handleColorChange = useCallback((newColor: CardColor) => {
     updateCard(cardId, { color: newColor })
@@ -90,6 +101,7 @@ export function useCardNodeActions({
     // 与常规落盘共用同一套序列化，保证移动过去的节点/边和目标画板自己保存的形态一致。
     const movedNode = { ...node, data: { ...node.data } }
     delete movedNode.data.stack
+    delete movedNode.data.row
     const moved = serializeBoardData([movedNode], relatedEdges)
     const boardStore = useBoardStore.getState()
     const targetData = boardStore.getBoardData(boardId) ?? { nodes: [], edges: [] }

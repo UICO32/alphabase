@@ -1,4 +1,4 @@
-import { Copy, Crop, Download } from 'lucide-react'
+import { Copy, Crop, Download, ScanText } from 'lucide-react'
 
 interface Surface {
   isDark: boolean
@@ -8,6 +8,7 @@ interface ToolbarActionsProps {
   onCopy: () => void
   onDownload: () => void
   onCrop: () => void
+  onRecognize?: () => void
   surface: Surface
   cropping: boolean
   toolbarRef: React.RefObject<HTMLDivElement>
@@ -20,6 +21,7 @@ export function ToolbarActions({
   onCopy,
   onDownload,
   onCrop,
+  onRecognize,
   cropping,
   toolbarRef,
   onMouseEnter,
@@ -71,6 +73,11 @@ export function ToolbarActions({
       >
         <Crop size={14} />
       </button>
+      {onRecognize && (
+        <button type="button" style={btnStyle} onClick={onRecognize} aria-label="识别文字" title="识别文字">
+          <ScanText size={14} />
+        </button>
+      )}
     </div>
   )
 }

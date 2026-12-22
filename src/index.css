@@ -47,10 +47,86 @@ html, body, #root {
   transition: clip-path 80ms ease, box-shadow 80ms ease, border-color 80ms ease;
 }
 
-/* 缩略图（低倍率预览）状态下直接隐藏卡片描边：位图缩放会把 1px 描边拉粗、发虚，
-   预览卡片不需要这条边；收起预览回到正文时恢复。高倍率态全程保留描边。 */
+.card-node-default[data-thought] {
+  transition: background-color 200ms ease, box-shadow 180ms ease;
+}
+
+/* 轻量卡的节点外框按可见卡体测量，为展开态保留独立的常规尺寸。 */
+.react-flow__node:has(> .card-node-default[data-thought="light"]) {
+  width: max-content !important;
+  height: max-content !important;
+}
+
+.card-node-default[data-thought="light"][data-fit-width] {
+  width: max-content !important;
+  min-width: 112px;
+  max-width: 364px;
+}
+
+.card-node-default[data-thought="light"] > .card-body {
+  padding-bottom: 12px;
+}
+
+.card-node-default[data-thought="light"] .card-body-text {
+  padding-inline: 14px;
+  overflow-wrap: anywhere;
+}
+
+.card-node-default[data-thought="folded"][data-fit-width] {
+  width: max-content !important;
+  min-width: 112px;
+  max-width: 280px;
+}
+
+.card-node-default:is([data-thought="light"], [data-thought="folded"]) .bn-inline-content::before {
+  content: none !important;
+}
+
+/* 只收窄第二个内容块，长标题仍可使用整张轻卡的宽度。 */
+.card-node-default:is([data-thought="light"], [data-thought="folded"]) .bn-editor > .bn-block-group > .bn-block-outer:nth-child(2) {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.card-node-default[data-thought="folded"] .bn-editor > .bn-block-group > .bn-block-outer:nth-child(2) {
+  color: color-mix(in srgb, currentColor 68%, transparent);
+}
+
+.card-node-default[data-thought="folded"][data-fit-width] .bn-editor > .bn-block-group > .bn-block-outer:nth-child(2) {
+  max-width: 208px;
+}
+
+/* 编辑和预览共用同一份内容，仅隐藏第三个及之后的顶层块。 */
+.card-node-default[data-thought="folded"] .bn-editor > .bn-block-group > .bn-block-outer:nth-child(n+3) {
+  display: none;
+}
+
+/* 缩略图仅保留选中反馈，含透明轻卡。 */
 [data-zoom-preview-visible='true'] .card-node-default {
   box-shadow: none !important;
+}
+[data-zoom-preview-visible='true'] .card-node-default[data-resize-edges='true']:is(:hover, [data-selected]) {
+  --overview-edge: min(32px, calc(8px * var(--card-inv-zoom)));
+}
+[data-zoom-preview-visible='true'] :is(.row-face-annotation, .annotation-anchor) {
+  pointer-events: none;
+  user-select: none;
+}
+[data-zoom-preview-visible='true'] .card-node-default[data-selected] {
+  outline: calc(2px * var(--card-inv-zoom)) solid var(--card-selected-border);
+}
+/* 缩略图态仍允许拖拽缩放控件；其余子节点不接收指针，避免误触批注和进入编辑。 */
+[data-zoom-preview-visible='true'] .card-node-default .react-flow__resize-control,
+[data-zoom-preview-visible='true'] .card-node-default .react-flow__resize-control * {
+  pointer-events: auto !important;
+}
+[data-zoom-preview-visible='true'] .card-node-default > :not(.react-flow__resize-control),
+[data-zoom-preview-visible='true'] .card-node-default > :not(.react-flow__resize-control) * {
+  pointer-events: none !important;
+  user-select: none;
+}
+[data-zoom-preview-visible='true'] .card-node-default .card-drag-handle button {
+  visibility: hidden;
 }
 
 .react-flow__renderer,
@@ -60,6 +136,10 @@ html, body, #root {
 
 .react-flow__pane { cursor: default !important; }
 .react-flow__pane.dragging { cursor: grabbing !important; }
+
+[data-scaling='true'] .react-flow__viewport {
+  will-change: transform;
+}
 
 .canvas-minimap {
   width: 176px;
@@ -178,7 +258,7 @@ html, body, #root {
 .canvas-card-resize-edge.react-flow__resize-control.line:is(.left, .right) {
   top: 8px;
   bottom: 8px;
-  width: 10px !important;
+  width: 6px !important;
   height: auto;
 }
 
@@ -186,7 +266,7 @@ html, body, #root {
   left: 8px;
   right: 8px;
   width: auto;
-  height: 10px !important;
+  height: 6px !important;
 }
 
 .canvas-card-resize-edge.react-flow__resize-control.line.left { left: -6px !important; }
@@ -194,30 +274,110 @@ html, body, #root {
 .canvas-card-resize-edge.react-flow__resize-control.line.top { top: -6px !important; }
 .canvas-card-resize-edge.react-flow__resize-control.line.bottom { top: auto; bottom: -6px !important; }
 
+.light-card-resize-grip.react-flow__resize-control.line:is(.left, .right) {
+  --light-card-resize-width: clamp(8px, calc(16px * var(--card-inv-zoom, 1)), 40px);
+  z-index: 24;
+  top: 0;
+  bottom: 0;
+  width: var(--light-card-resize-width) !important;
+  display: grid;
+  place-items: center;
+  cursor: ew-resize;
+}
+
+.light-card-resize-grip.react-flow__resize-control.line.left {
+  left: calc(var(--light-card-resize-width) / -2) !important;
+}
+
+.light-card-resize-grip.react-flow__resize-control.line.right {
+  right: calc(var(--light-card-resize-width) / -2) !important;
+}
+
+.light-card-resize-grip::after {
+  content: '';
+  width: calc(2px * var(--card-inv-zoom, 1));
+  height: min(calc(12px * var(--card-inv-zoom, 1)), 50%);
+  border-radius: 100px;
+  background: color-mix(in srgb, var(--fg-tertiary) 68%, transparent);
+  pointer-events: none;
+}
+
+.light-card-resize-grip:hover::after {
+  background: var(--brand);
+}
+
 .canvas-card-resize-corner.react-flow__resize-control.handle {
   width: 16px;
   height: 16px;
 }
 
-.canvas-card-summary {
-  position: absolute;
-  top: -24px;
-  right: -36px;
-  z-index: 200;
-  display: flex;
-  width: 42px;
+.react-flow__node:has(> .card-node-default[data-fit-height]) {
+  height: auto !important;
 }
 
-/* 卡片右上角到摘要按钮之间保留连续的悬停区域。 */
-.canvas-card-summary::before {
+.card-node-default[data-fit-height] > .card-body {
+  flex: none;
+}
+
+.card-node-default[data-fit-height] .card-body-text {
+  height: auto;
+  overflow: visible;
+}
+
+.card-toggle-height {
+  position: absolute;
+  /* 底边的高度拖拽热区为 101，按钮应优先响应点击。 */
+  z-index: 103;
+  left: 50%;
+  top: 100%;
+  transform: translateX(-50%) scale(var(--card-inv-zoom, 1));
+  transform-origin: top center;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 36px;
+  border: none;
+  background: transparent;
+  color: #111;
+  cursor: pointer;
+}
+
+.card-toggle-height::before {
   content: '';
   position: absolute;
-  inset: 100% 0 auto;
-  height: 8px;
+  inset: 6px 8px;
+  z-index: -1;
+  border-radius: 999px;
+  background: #eee;
 }
 
+.card-toggle-height:is(:hover, :focus-visible)::before {
+  background: #ddd;
+}
+
+/* 角点由 NodeResizer 按视口自动缩放；四条边的热区单独补偿。 */
+[data-zoom-preview-visible='true'] .card-node-default .canvas-card-resize-edge.line:is(.left, .right) {
+  width: var(--overview-edge) !important;
+}
+[data-zoom-preview-visible='true'] .card-node-default .canvas-card-resize-edge.line:is(.top, .bottom) {
+  height: var(--overview-edge) !important;
+}
+[data-zoom-preview-visible='true'] .card-node-default .canvas-card-resize-corner.handle {
+  width: 10px;
+  height: 10px;
+}
+
+.card-node-default .card-preview-native,
+.card-node-default .card-preview-native * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-user-drag: none;
+  cursor: grab;
+}
+.card-node-default .card-preview-native a { cursor: pointer; }
+
 .card-body-text {
-  cursor: text;
+  cursor: grab;
   font-family: var(--content-font-family);
 }
 .card-node-connection-target .card-body-text { cursor: crosshair; }
@@ -261,33 +421,41 @@ html, body, #root {
   top: 0;
   bottom: 0;
   left: 50%;
-  width: 2px;
+  width: 1px;
   transform: translateX(-50%);
   background: transparent;
   transition: background 0.15s;
 }
-.right-panel-resize-handle:hover::after,
-.right-panel-resize-handle:active::after {
-  background: color-mix(in srgb, var(--brand) 55%, transparent);
+.right-panel-resize-handle:hover::after {
+  background: color-mix(in srgb, var(--fg-primary) 12%, transparent);
+}
+[data-right-panel-resizing="true"] .right-panel-resize-handle::after {
+  background: color-mix(in srgb, var(--fg-primary) 20%, transparent);
 }
 
 .workspace-chrome-piece,
 .workspace-chrome-strip {
   -webkit-backdrop-filter: var(--blur-panel);
   backdrop-filter: var(--blur-panel);
+}
+
+.workspace-chrome-piece {
   background-color: var(--surface-panel);
 }
 
-/* 窄边框只需较小的采样范围。宽侧栏仍用面板模糊，滚动时不切换材质。 */
+/* 右侧面板和相邻边框使用相同的玻璃材质，避免在圆角处形成接缝。 */
 .workspace-chrome-piece,
 .workspace-chrome-corner,
 .workspace-chrome-strip-top,
+.workspace-chrome-strip-right,
 .workspace-chrome-strip-bottom,
 .workspace-chrome-strip[data-narrow="true"] {
   --blur-panel: blur(12px) saturate(180%);
 }
 
 .workspace-chrome-surface {
+  /* 模糊半径的三倍。先采样周围画布，再裁到实际边界，避免相邻条带各自重复边缘像素。 */
+  --sample-margin: 36px;
   --workspace-chrome-radius: 14px;
   position: absolute;
   inset: 0;
@@ -308,11 +476,11 @@ html, body, #root {
 
 .workspace-chrome-corner {
   position: absolute;
-  width: var(--workspace-chrome-radius);
-  height: var(--workspace-chrome-radius);
+  margin: calc(-1 * var(--sample-margin));
+  width: calc(var(--workspace-chrome-radius) + 2 * var(--sample-margin));
+  height: calc(var(--workspace-chrome-radius) + 2 * var(--sample-margin));
   -webkit-backdrop-filter: var(--blur-panel);
   backdrop-filter: var(--blur-panel);
-  background-color: var(--surface-panel);
   transition:
     top 0.16s cubic-bezier(0.4, 0, 0.2, 1),
     right 0.16s cubic-bezier(0.4, 0, 0.2, 1),
@@ -348,32 +516,42 @@ html, body, #root {
   mask: radial-gradient(circle at 0 0, transparent 0 var(--workspace-chrome-radius), #000 calc(var(--workspace-chrome-radius) + 1px));
 }
 
+.workspace-chrome-surface .workspace-chrome-corner {
+  mask-size: var(--workspace-chrome-radius) var(--workspace-chrome-radius);
+  mask-position: center;
+  mask-repeat: no-repeat;
+}
+
 .workspace-chrome-strip-top {
   top: 0;
-  right: 0;
-  left: 0;
-  height: var(--workspace-chrome-top);
+  right: calc(var(--workspace-chrome-right) - var(--sample-margin));
+  left: calc(var(--workspace-chrome-left) - var(--sample-margin));
+  height: calc(var(--workspace-chrome-top) + var(--sample-margin));
+  clip-path: inset(0 var(--sample-margin) var(--sample-margin));
 }
 
 .workspace-chrome-strip-left {
-  top: var(--workspace-chrome-top);
+  top: 0;
   bottom: 0;
   left: 0;
-  width: var(--workspace-chrome-left);
+  width: calc(var(--workspace-chrome-left) + var(--sample-margin));
+  clip-path: inset(0 var(--sample-margin) 0 0);
 }
 
 .workspace-chrome-strip-right {
-  top: var(--workspace-chrome-top);
+  top: 0;
   right: 0;
   bottom: 0;
-  width: var(--workspace-chrome-right);
+  width: calc(var(--workspace-chrome-right) + var(--sample-margin));
+  clip-path: inset(0 0 0 var(--sample-margin));
 }
 
 .workspace-chrome-strip-bottom {
-  right: var(--workspace-chrome-right);
+  right: calc(var(--workspace-chrome-right) - var(--sample-margin));
   bottom: 0;
-  left: var(--workspace-chrome-left);
-  height: var(--workspace-chrome-bottom);
+  left: calc(var(--workspace-chrome-left) - var(--sample-margin));
+  height: calc(var(--workspace-chrome-bottom) + var(--sample-margin));
+  clip-path: inset(var(--sample-margin) var(--sample-margin) 0);
 }
 
 .workspace-canvas-aperture {
@@ -383,12 +561,21 @@ html, body, #root {
   bottom: var(--workspace-chrome-bottom);
   left: var(--workspace-chrome-left);
   border-radius: var(--workspace-chrome-radius);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg-primary) 7%, transparent);
+  /* 所有条带完成模糊后，沿画布外沿统一铺一次面板底色，避免相邻区域再次采样白色蒙层。 */
+  box-shadow:
+    0 0 0 100vmax var(--surface-panel),
+    inset 0 0 0 1px color-mix(in srgb, var(--fg-primary) 7%, transparent);
   transition:
     top 0.16s cubic-bezier(0.4, 0, 0.2, 1),
     right 0.16s cubic-bezier(0.4, 0, 0.2, 1),
     bottom 0.16s cubic-bezier(0.4, 0, 0.2, 1),
     left 0.16s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.library-surface {
+  --color-surface-card: color-mix(in srgb, var(--surface-card) 58%, transparent);
+  --color-surface-card-hover: color-mix(in srgb, var(--surface-card-hover) 70%, transparent);
+  --color-surface-card-active: color-mix(in srgb, var(--surface-card-active) 78%, transparent);
 }
 
 .workspace-integrated-panel {
@@ -646,6 +833,12 @@ html, body, #root {
 .card-edit-dialog-body .card-editor-entry[data-editor-entry-phase='ready'] .card-editor-entry__editor {
   opacity: 1;
   pointer-events: none;
+}
+
+.card-edit-dialog-body [data-search-match-highlight] {
+  outline: 2px solid var(--color-accent-blue);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .card-edit-dialog-body .bn-block-outer,

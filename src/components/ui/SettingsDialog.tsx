@@ -16,6 +16,7 @@ import { SyncSettings } from './settings/SyncSettings'
 import { ExportSettings } from './settings/ExportSettings'
 import { AISettings } from './settings/AISettings'
 import { AboutSettings } from './settings/AboutSettings'
+import { flomoSyncAvailable } from '../../sync/flomoSync'
 
 type SettingsTab = 'system' | 'sync' | 'export' | 'ai' | 'about'
 
@@ -26,7 +27,9 @@ interface SettingsDialogProps {
 }
 
 export function SettingsDialog({ open, onClose, initialTab = 'system' }: SettingsDialogProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab)
+  const [activeTab, setActiveTab] = useState<SettingsTab>(
+    initialTab === 'sync' && !flomoSyncAvailable ? 'system' : initialTab,
+  )
 
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!v) onClose() }}>
@@ -47,7 +50,9 @@ export function SettingsDialog({ open, onClose, initialTab = 'system' }: Setting
           className="flex min-h-0 flex-1"
         >
           <TabsList className="flex h-full w-[140px] shrink-0 flex-col items-stretch justify-start gap-1 rounded-none border-r border-line-default bg-surface-panel-alt p-3 text-fg-secondary">
-            {([['system','系统设置'],['sync','同步设置'],['export','备份与恢复'],['ai','AI 设置'],['about','关于']] as const).map(([val, label]) => (
+            {([['system','系统设置'],['sync','同步设置'],['export','备份与恢复'],['ai','AI 设置'],['about','关于']] as const)
+              .filter(([tab]) => tab !== 'sync' || flomoSyncAvailable)
+              .map(([val, label]) => (
               <TabsTrigger
                 key={val}
                 value={val}
@@ -62,9 +67,9 @@ export function SettingsDialog({ open, onClose, initialTab = 'system' }: Setting
             <TabsContent value="system" className="flex-1 overflow-y-auto p-6 scrollbar-hide mt-0">
               <SystemSettings />
             </TabsContent>
-            <TabsContent value="sync" className="flex-1 overflow-y-auto p-6 scrollbar-hide mt-0">
+            {flomoSyncAvailable && <TabsContent value="sync" className="flex-1 overflow-y-auto p-6 scrollbar-hide mt-0">
               <SyncSettings />
-            </TabsContent>
+            </TabsContent>}
             <TabsContent value="export" className="flex-1 overflow-y-auto p-6 scrollbar-hide mt-0">
               <ExportSettings />
             </TabsContent>

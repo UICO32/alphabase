@@ -24,6 +24,7 @@ interface CardEditorEntryProps extends Omit<BlockNoteEditorProps, 'onReady'> {
   editorRef?: Ref<BlockNoteEditorHandle>
   mountEditor?: boolean
   revealAfterPaint?: boolean
+  revealBlockId?: string
 }
 
 export function CardEditorEntry({
@@ -32,6 +33,7 @@ export function CardEditorEntry({
   editorRef,
   mountEditor = true,
   revealAfterPaint = false,
+  revealBlockId,
   ...editorProps
 }: CardEditorEntryProps) {
   const [state, dispatch] = useReducer(editorEntryReducer, entryKey, createEditorEntryState)
@@ -46,6 +48,20 @@ export function CardEditorEntry({
   const inline = !!editorProps.onCanvasMount
   const effectivePhase = inline ? 'interactive' : state.entryKey === entryKey ? state.phase : 'mounting'
   const showPreview = effectivePhase !== 'interactive'
+
+  useEffect(() => {
+    if (!revealBlockId || effectivePhase !== 'interactive') return
+    const block = rootRef.current?.querySelector<HTMLElement>(`.bn-block-outer[data-id="${CSS.escape(revealBlockId)}"]`)
+    const content = block?.querySelector<HTMLElement>('.bn-block-content')
+    if (!content) return
+    content.scrollIntoView({ block: 'center', inline: 'nearest' })
+    content.dataset.searchMatchHighlight = 'true'
+    const timer = window.setTimeout(() => delete content.dataset.searchMatchHighlight, 1600)
+    return () => {
+      window.clearTimeout(timer)
+      delete content.dataset.searchMatchHighlight
+    }
+  }, [effectivePhase, entryKey, revealBlockId])
 
   const sanitizedPreviewHTML = useMemo(() => {
     // interactive 后 preview 层已隐藏（编辑内容由 ProseMirror 接管），

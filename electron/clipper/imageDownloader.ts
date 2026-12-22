@@ -1,6 +1,5 @@
 import { writeFile, mkdir } from 'fs/promises'
 import { join, extname } from 'path'
-import sharp from 'sharp'
 import { log } from './logger'
 import type { ImageInfo } from './types'
 
@@ -63,6 +62,7 @@ async function downloadOne(
     return { originalUrl: url, localFilename, originalSize, compressedSize: originalSize }
   }
 
+  const sharp = (await import('sharp')).default
   const pipeline = sharp(buffer).resize({ width: MAX_WIDTH, withoutEnlargement: true })
   let compressed: Buffer
   if (ext === 'png') compressed = await pipeline.png({ quality: JPEG_QUALITY }).toBuffer()

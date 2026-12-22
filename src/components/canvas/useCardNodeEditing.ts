@@ -4,7 +4,7 @@ import { useEditorHistoryStore } from '../../stores/editorHistoryStore'
 import { useCardStore, type GlobalCard } from '../../stores/cardStore'
 import { useViewStore } from '../../stores/viewStore'
 import { registerEditorHandle, clearProseMirrorSuppression } from '../editor/utils/editorHandleRegistry'
-import { captureCaret, capturePreviewSelection, type EditorFocusIntent } from '../../utils/caretScan'
+import { captureCaret, type EditorFocusIntent } from '../../utils/caretScan'
 import type { BlockNoteEditorHandle } from '../editor/BlockNoteEditor'
 
 type UpdateCard = (id: string, props: Partial<GlobalCard>) => void
@@ -52,8 +52,7 @@ export function useCardNodeEditing({
     const anchor = !appendParagraph && coords?.previewElement
       ? captureCaret(coords.previewElement, x, y)
       : coords?.anchor
-    const selection = coords?.previewElement && capturePreviewSelection(coords.previewElement)
-    clickCoordsRef.current = selection ? { x, y, ...selection } : { x, y, anchor, appendParagraph }
+    clickCoordsRef.current = { x, y, anchor, appendParagraph }
     useViewStore.getState().beginCanvasEdit(cardId)
   }, [cardId])
 

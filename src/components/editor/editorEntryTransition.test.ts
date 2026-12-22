@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import {
   createEditorEntryState,
   editorEntryReducer,
-  shouldRevealEditorImmediately,
 } from './editorEntryTransition'
 
 describe('editorEntryReducer', () => {
@@ -27,10 +26,5 @@ describe('editorEntryReducer', () => {
       entryKey: 'card-b',
       phase: 'mounting',
     })
-  })
-
-  it('reveals immediately only for reduced motion', () => {
-    expect(shouldRevealEditorImmediately(true)).toBe(true)
-    expect(shouldRevealEditorImmediately(false)).toBe(false)
   })
 })

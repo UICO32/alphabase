@@ -1,20 +1,23 @@
 import { useCallback, useEffect } from 'react'
-import type { Node, Edge } from '@xyflow/react'
+import type { Node, Edge, ReactFlowInstance } from '@xyflow/react'
 import type { HistoryEntry } from './useHistory'
 import { useCardStore } from '../stores/cardStore'
 import { useEditorHistoryStore } from '../stores/editorHistoryStore'
 import { useViewStore } from '../stores/viewStore'
 import { getEditorHandleForCard, suppressProseMirrorUndo, isProseMirrorSuppressed } from '../components/editor/utils/editorHandleRegistry'
 import { useEvent } from './useEvent'
-import type { CardColor } from '../types/card'
+import { COLLAPSED_CARD_HEIGHT, DEFAULT_CARD_HEIGHT, DEFAULT_CARD_WIDTH, type CardNodeData } from '../types/card'
 
 const CLIPBOARD_MIME = 'application/x-hepta-cards'
 
 interface CopiedCard {
-  color: string
+  color: CardNodeData['color']
   collapsed: boolean
   width?: number
+  lightWidth?: number
+  heightBeforeShrink?: number
   height?: number
+  thought?: CardNodeData['thought']
   content: string
   title?: string
   sourceUrl?: string
@@ -29,9 +32,15 @@ interface UseCanvasKeyboardOptions {
   setEdges: (updater: Edge[] | ((prev: Edge[]) => Edge[])) => void
   clear: () => void
   getNodes: () => Node[]
+  reactFlowInstance: React.RefObject<ReactFlowInstance | null>
+  canvasRef: React.RefObject<HTMLDivElement | null>
+  lastMousePosRef: React.RefObject<{ x: number; y: number } | null>
 }
 
-export function useCanvasKeyboard({ undo, redo, setNodes, setEdges, clear, getNodes, capture, snapshotNow }: UseCanvasKeyboardOptions) {
+export function useCanvasKeyboard({
+  undo, redo, setNodes, setEdges, clear, getNodes, capture, snapshotNow,
+  reactFlowInstance, canvasRef, lastMousePosRef,
+}: UseCanvasKeyboardOptions) {
   const restore = useCallback((step: UseCanvasKeyboardOptions['undo']) => {
     const entry = step(capture())
     if (!entry) return
@@ -112,15 +121,21 @@ export function useCanvasKeyboard({ undo, redo, setNodes, setEdges, clear, getNo
         const cardStore = useCardStore.getState()
         const copied: CopiedCard[] = []
         for (const node of selectedNodes) {
-          const data = node.data as Record<string, unknown>
-          const cardId = data.cardId as string
-          const card = cardStore.cards[cardId]
+          const data = node.data as CardNodeData
+          const card = cardStore.cards[data.cardId]
           if (!card) continue
+          const collapsed = data.collapsed ?? card.collapsed ?? false
+          const savedHeight = data.height ?? data.prevHeight ?? (collapsed ? undefined : node.height)
+          const measuredHeight = collapsed ? undefined : node.measured?.height
           copied.push({
-            color: (data.color as string) || card.color || 'white',
-            collapsed: (data.collapsed as boolean) ?? card.collapsed ?? false,
-            width: data.width as number | undefined,
-            height: data.height as number | undefined,
+            color: data.color || card.color || 'white',
+            collapsed,
+            width: data.width ?? node.width ?? (data.thought ? undefined : node.measured?.width) ?? DEFAULT_CARD_WIDTH,
+            lightWidth: data.lightWidth,
+            heightBeforeShrink: data.heightBeforeShrink,
+            height: card.autoHeight && data.heightBeforeShrink == null ? DEFAULT_CARD_HEIGHT
+              : savedHeight ?? Math.min(measuredHeight ?? DEFAULT_CARD_HEIGHT, DEFAULT_CARD_HEIGHT),
+            thought: data.thought,
             content: card.content,
             title: card.title,
             sourceUrl: card.sourceUrl,
@@ -147,6 +162,24 @@ export function useCanvasKeyboard({ undo, redo, setNodes, setEdges, clear, getNo
             const blob = await item.getType(CLIPBOARD_MIME)
             const json = await blob.text()
             const copied: CopiedCard[] = JSON.parse(json)
+            const instance = reactFlowInstance.current
+            const bounds = canvasRef.current?.getBoundingClientRect()
+            if (!copied.length || !instance || !bounds) return
+
+            const zoom = instance.getZoom()
+            const firstCard = copied[0]
+            const lightWidth = firstCard.collapsed ? undefined : firstCard.lightWidth
+            const width = (lightWidth ?? firstCard.width ?? DEFAULT_CARD_WIDTH) * zoom
+            const height = (firstCard.collapsed ? COLLAPSED_CARD_HEIGHT : firstCard.height ?? DEFAULT_CARD_HEIGHT) * zoom
+            const cursor = lastMousePosRef.current
+            const useCursor = cursor && cursor.x >= bounds.left && cursor.x <= bounds.right
+              && cursor.y >= bounds.top && cursor.y <= bounds.bottom
+            const x = useCursor ? cursor.x : bounds.left + (bounds.width - width) / 2
+            const y = useCursor ? cursor.y : bounds.top + (bounds.height - height) / 2
+            const position = instance.screenToFlowPosition({
+              x: Math.max(bounds.left, Math.min(x, bounds.right - width)),
+              y: Math.max(bounds.top, Math.min(y, bounds.bottom - height)),
+            })
 
             const cardStore = useCardStore.getState()
             const newNodes: Node[] = []
@@ -157,7 +190,7 @@ export function useCanvasKeyboard({ undo, redo, setNodes, setEdges, clear, getNo
               cardStore.addCard({
                 id: newCardId,
                 content: src.content,
-                color: src.color as CardColor,
+                color: src.color,
                 collapsed: src.collapsed,
                 title: src.title,
                 sourceUrl: src.sourceUrl,
@@ -166,20 +199,22 @@ export function useCanvasKeyboard({ undo, redo, setNodes, setEdges, clear, getNo
               newNodes.push({
                 id: newCardId,
                 type: 'card',
-                position: { x: 20 + i * 40, y: 20 + i * 40 },
+                position: { x: position.x + i * 40, y: position.y + i * 40 },
                 data: {
                   cardId: newCardId,
                   color: src.color,
                   collapsed: src.collapsed,
-                  width: src.width,
-                  height: src.height,
+                  width: src.width ?? DEFAULT_CARD_WIDTH,
+                  lightWidth: src.lightWidth,
+                  heightBeforeShrink: src.heightBeforeShrink,
+                  height: src.heightBeforeShrink == null ? src.height ?? DEFAULT_CARD_HEIGHT : undefined,
+                  thought: src.thought,
                 },
               })
             }
-            if (newNodes.length) {
-              snapshotNow()
-              setNodes((nds) => [...nds, ...newNodes])
-            }
+            cardStore.ensurePreviewHTMLBatch(newNodes.map((node) => node.id))
+            snapshotNow()
+            setNodes((nds) => [...nds, ...newNodes])
             break
           }
         }).catch(() => {})
@@ -188,7 +223,7 @@ export function useCanvasKeyboard({ undo, redo, setNodes, setEdges, clear, getNo
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [getNodes, setNodes, snapshotNow])
+  }, [getNodes, setNodes, snapshotNow, reactFlowInstance, canvasRef, lastMousePosRef])
 
   useEvent('reinit-workspace', () => {
     clear()

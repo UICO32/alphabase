@@ -1,9 +1,9 @@
-import { useSyncExternalStore, useState, useEffect } from 'react'
+import { useSyncExternalStore, useState, useEffect, useRef } from 'react'
 import { connectionMediator } from './utils/connectionMediator'
 import { getBezierPath, Position } from '@xyflow/react'
 import type { ReactFlowInstance } from '@xyflow/react'
 import type { CanvasSpatialIndex } from './utils/canvasSpatialIndex'
-import { CONNECTION_SNAP_RADIUS, resolveConnectionSnap, resolveSourceEndpoint } from './utils/connectionSnap'
+import { resolveConnectionSnap, resolveSourceEndpoint } from './utils/connectionSnap'
 
 interface ConnectionPreviewProps {
   spatialIndexRef: React.RefObject<CanvasSpatialIndex>
@@ -11,18 +11,11 @@ interface ConnectionPreviewProps {
   lastMousePosRef: React.RefObject<{ x: number; y: number } | null>
 }
 
-export function findConnectionPreviewTarget(
-  spatialIndex: CanvasSpatialIndex,
-  reactFlowInstance: ReactFlowInstance,
-  mouse: { x: number; y: number },
-  sourceNodeId: string,
-  zoom: number,
-) {
-  const flowPoint = reactFlowInstance.screenToFlowPosition(mouse)
-  return spatialIndex
-    .queryPoint(flowPoint, CONNECTION_SNAP_RADIUS / zoom)
-    .find(item => item.id !== sourceNodeId)
-    ?.node
+const oppositePosition = {
+  [Position.Top]: Position.Bottom,
+  [Position.Bottom]: Position.Top,
+  [Position.Left]: Position.Right,
+  [Position.Right]: Position.Left,
 }
 
 export function ConnectionPreview({ spatialIndexRef, reactFlowInstance, lastMousePosRef }: ConnectionPreviewProps) {
@@ -31,6 +24,47 @@ export function ConnectionPreview({ spatialIndexRef, reactFlowInstance, lastMous
     connectionMediator.isConnecting.bind(connectionMediator),
   )
   const [previewPath, setPreviewPath] = useState<string | null>(null)
+  const dragPointRef = useRef<{ x: number; y: number } | null>(null)
+
+  useEffect(() => {
+    const trackDrag = (event: PointerEvent) => {
+      if (connectionMediator.getPending()?.pointerStart?.id === event.pointerId) {
+        dragPointRef.current = { x: event.clientX, y: event.clientY }
+      }
+    }
+    const finishDrag = (event: PointerEvent) => {
+      const pending = connectionMediator.getPending()
+      const start = connectionMediator.releasePointer(event.pointerId)
+      if (!pending || !start) return
+      dragPointRef.current = null
+      if (event.type === 'pointercancel') {
+        connectionMediator.clear()
+        return
+      }
+      const mouse = { x: event.clientX, y: event.clientY }
+      if (Math.hypot(mouse.x - start.x, mouse.y - start.y) < 4) return
+
+      const rf = reactFlowInstance.current
+      const spatialIndex = spatialIndexRef.current
+      const candidate = rf && spatialIndex && resolveConnectionSnap(
+        spatialIndex, rf, mouse, pending.sourceNodeId, connectionMediator.getPreviewCandidate()?.targetNodeId,
+      )
+      if (candidate) {
+        connectionMediator.setPreviewCandidate(candidate)
+        connectionMediator.complete(candidate.targetNodeId, candidate.targetHandleId)
+      } else {
+        connectionMediator.clear()
+      }
+    }
+    window.addEventListener('pointermove', trackDrag)
+    window.addEventListener('pointerup', finishDrag, true)
+    window.addEventListener('pointercancel', finishDrag, true)
+    return () => {
+      window.removeEventListener('pointermove', trackDrag)
+      window.removeEventListener('pointerup', finishDrag, true)
+      window.removeEventListener('pointercancel', finishDrag, true)
+    }
+  }, [reactFlowInstance, spatialIndexRef])
 
   useEffect(() => {
     if (!isConnecting) {
@@ -46,11 +80,13 @@ export function ConnectionPreview({ spatialIndexRef, reactFlowInstance, lastMous
         lastCalcTime = now
         const pending = connectionMediator.getPending()
         const rf = reactFlowInstance.current
-        const mouse = lastMousePosRef.current
+        const mouse = pending?.pointerStart ? dragPointRef.current ?? pending.pointerStart : lastMousePosRef.current
         if (pending && rf && mouse) {
           const spatialIndex = spatialIndexRef.current
           const candidate = spatialIndex
-            ? resolveConnectionSnap(spatialIndex, rf, mouse, pending.sourceNodeId)
+            ? resolveConnectionSnap(
+              spatialIndex, rf, mouse, pending.sourceNodeId, connectionMediator.getPreviewCandidate()?.targetNodeId,
+            )
             : null
           connectionMediator.setPreviewCandidate(candidate)
           connectionMediator.setNearbyTarget(candidate?.targetNodeId ?? null)
@@ -64,7 +100,7 @@ export function ConnectionPreview({ spatialIndexRef, reactFlowInstance, lastMous
             const sourcePosition = sourceEndpoint.position
             const targetX = candidate?.targetPoint.x ?? mouse.x
             const targetY = candidate?.targetPoint.y ?? mouse.y
-            const targetPosition = candidate?.targetPosition ?? Position.Top
+            const targetPosition = candidate?.targetPosition ?? oppositePosition[sourcePosition]
 
             const [path] = getBezierPath({
               sourceX,

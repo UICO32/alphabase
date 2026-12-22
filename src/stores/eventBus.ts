@@ -1,6 +1,6 @@
 export type EventMap = {
   'data-ready': undefined
-  'switch-board': { boardId: string }
+  'switch-board': { boardId: string; showCanvas?: boolean }
   'save-current-board': undefined
   'reinit-workspace': { path?: string; skipValidation?: boolean }
   'workspace-changed': { path: string }

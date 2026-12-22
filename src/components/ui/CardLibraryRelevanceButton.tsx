@@ -49,16 +49,12 @@ export function CardLibraryRelevanceButton({
   return (
     <button
       type="button"
+      className="shrink-0 whitespace-nowrap"
       aria-pressed={active}
       aria-label={disabledReason ? `相关性：${disabledReason}` : '按当前卡片的相关性排序'}
       disabled={Boolean(disabledReason)}
       title={disabledReason ?? (active ? '已按当前卡片的相关性排序' : '按当前卡片的相关性排序')}
       onClick={() => onActivate()}
-      className={`btn-base flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-        active
-          ? 'border-transparent bg-brand text-fg-inverse'
-          : 'border-line-default bg-surface-card text-fg-secondary hover:bg-surface-panel'
-      }`}
     >
       <Sparkles size={12} aria-hidden="true" />
       相关性
